@@ -216,6 +216,10 @@ class SettingsController extends Controller
                 'command_board_default_opsec_role_id',
                 'command_board_retention_days',
                 'command_board_autodismiss_elapsed_hours',
+                // Whether other plugins showing our timers must honour our
+                // permissions. Off by default: switching it on can take rows
+                // off an FC's board elsewhere, so it is the operator's call.
+                'command_board_ecosystem_permissions',
                 // Hide structures whose ESI data is older than this many
                 // days (corp removed its token). 0 = feature disabled.
                 'stale_structure_threshold_days',
@@ -270,6 +274,7 @@ class SettingsController extends Controller
             $booleanToggleKeys = [
                 'pre_timer_reminders_enabled',
                 'attacker_threat_intel_enabled',
+                'command_board_ecosystem_permissions',
             ];
             foreach ($booleanToggleKeys as $boolKey) {
                 if (!$request->has($boolKey)) {

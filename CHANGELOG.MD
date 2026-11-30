@@ -33,6 +33,15 @@ Follows a **newly deployed Upwell structure all the way to online** on the Struc
 - Mining Manager's Extraction Simulator uses it to set a refinery's Moon Drill and a Metenox's fuel against what each would earn.
 - When a price is missing, or the Economics integration is set to Disabled, the amounts still come back but no ISK total does, so a cost is never quietly left out.
 
+### 🔐 Your permissions, honoured by other plugins
+
+- With Manager Core installed, every Structure Board timer goes out on the event bus, and SeAT Broadcast lists it on its **FC Opportunities** board. It honours the corporation and role gate on each timer, but it gates its own page with its own permission, so an FC who cannot open the Structure Board here could still read its timers there.
+- **Settings > Structure Board** is a new section holding one switch: **Require Structure Manager permissions in other plugins**. With it on, each published timer carries what a viewer must hold, and a plugin showing that timer checks for it: **View Structure Board**, plus **View Sensitive Timers** on an anchoring or unanchoring timer.
+- **Off by default**, because switching it on can take rows off an FC's board in another plugin. Give the SeAT role your FCs are in View Structure Board first, then switch it on.
+- A timer carrying its own role gate needs View Structure Board alone. The role gate already holds it to that role, which is how the board itself reads an anchoring timer.
+- Nothing about this plugin's own pages changes either way, and nothing already published is rewritten. A timer picks the requirement up the next time it changes or crosses a reminder stage, so another plugin's board settles within a day rather than the moment you save.
+- Takes effect in SeAT Broadcast 2.0.2 and later. An older version, and any plugin not yet updated for this, carries on as it does today.
+
 ### 🐛 Fixes
 
 - **Anchoring Started always read "0m remaining".** The time left was worked out backwards, so anything still in the future came out negative and was clamped to zero. Unanchoring Started had the same fault.

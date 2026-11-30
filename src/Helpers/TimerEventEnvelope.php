@@ -4,6 +4,7 @@ namespace StructureManager\Helpers;
 
 use Carbon\Carbon;
 use Illuminate\Support\Str;
+use StructureManager\Models\StructureManagerSettings;
 use StructureManager\Models\Timer;
 
 /**
@@ -59,6 +60,15 @@ use StructureManager\Models\Timer;
  *   - dismissed_at        ?string ISO 8601 if timer is dismissed; null otherwise
  *   - is_manual           bool    true if source starts with 'manual_'
  *   - url                 string  deeplink to Structure Board scoped to this timer
+ *   - visibility          array   what a consumer must hold to show this row
+ *                                 to someone, on top of the corporation_id /
+ *                                 role_id gates above:
+ *                                   required_permissions  string[]  ALL needed;
+ *                                       empty means no extra gate, which is the
+ *                                       default and what every install got
+ *                                       before this field existed
+ *                                   sensitive  bool  the row is opsec-sensitive
+ *                                       (anchoring / unanchoring), for labelling
  *
  * Additional flavor-specific fields can be passed via $extras and survive
  * verbatim alongside the contract scaffold.
@@ -168,12 +178,71 @@ final class TimerEventEnvelope
         $merged['lifecycle_action'] = $lifecycleAction;
         $merged['timer_id']         = $timer->id;
 
+        // Visibility is policy, not data a caller may shape, so it is pinned
+        // with the other invariants.
+        $merged['visibility']       = self::buildVisibility($timer);
+
         // event_id auto-generated unless explicitly supplied (rare — replays only)
         if (empty($extras['event_id'])) {
             $merged['event_id'] = 'sm-evt-' . (string) Str::uuid();
         }
 
         return $merged;
+    }
+
+    /**
+     * What a consumer must hold before it may show this timer to someone.
+     *
+     * Structure Manager owns its own visibility policy, so it resolves that
+     * policy here and ships the answer. A subscriber's rule is then one line
+     * (the viewer holds every permission in the list) and no plugin has to
+     * reimplement, or guess at, how this one decides who sees a timer.
+     *
+     * The list is empty unless the operator has switched on "Require
+     * Structure Manager permissions in other plugins". Empty is what every
+     * install upgrading from an earlier release gets, so their boards keep
+     * working exactly as they did.
+     *
+     * The corporation and role gates are not repeated here. They already
+     * ride in the payload as corporation_id / role_id, and subscribers
+     * filter on them in SQL.
+     */
+    private static function buildVisibility(Timer $timer): array
+    {
+        $sensitive = in_array((string) $timer->event_type, Timer::SENSITIVE_EVENT_TYPES, true);
+
+        $required = [];
+        if (self::enforcesPermissions()) {
+            $required[] = 'structure-manager.command-board.view';
+
+            // A sensitive row carrying its own role gate is already held to
+            // that role by the subscriber's role filter, which is the same
+            // "view-sensitive or a role match" rule the board applies. With
+            // no role gate, the permission is all there is.
+            if ($sensitive && $timer->role_id === null) {
+                $required[] = 'structure-manager.command-board.view-sensitive';
+            }
+        }
+
+        return [
+            'required_permissions' => $required,
+            'sensitive'            => $sensitive,
+        ];
+    }
+
+    /**
+     * Whether the operator has asked other plugins to honour this plugin's
+     * permissions. A read failure falls back to the default rather than
+     * stamping a requirement nobody asked for, which would empty an FC's
+     * board over a transient database error.
+     */
+    private static function enforcesPermissions(): bool
+    {
+        try {
+            return (bool) StructureManagerSettings::get('command_board_ecosystem_permissions', false);
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**

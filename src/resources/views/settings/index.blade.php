@@ -398,6 +398,12 @@
                                 </a>
                             </li>
                             <li class="nav-item">
+                                <a class="nav-link" href="#" data-section="board">
+                                    <i class="fas fa-chess"></i>
+                                    Structure Board
+                                </a>
+                            </li>
+                            <li class="nav-item">
                                 <a class="nav-link" href="#" data-section="economics">
                                     <i class="fas fa-coins"></i>
                                     Economics
@@ -1409,6 +1415,86 @@ docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-com
                                 section. Bind the <code>events.*</code> categories to those webhooks in the
                                 <a href="#" class="nav-section-link" data-section="notifications"><strong>Notifications</strong></a> section,
                                 where per-category role mentions override any legacy webhook role.
+                            </div>
+                        </div>
+
+                        {{-- =================== STRUCTURE BOARD SECTION ===================
+                             Who may see board timers OUTSIDE this plugin. Who may see them
+                             inside it is SeAT role work, not a setting, so this section
+                             deliberately holds no copy of those gates.
+                        ============================================================== --}}
+                        <div id="board-section" class="settings-section-pane">
+                            <div class="tab-description">
+                                <p>
+                                    <i class="fas fa-info-circle"></i>
+                                    How Structure Board timers behave outside this plugin. Who sees what
+                                    on the board itself is decided by the Structure Manager permissions you
+                                    hand out in SeAT's role editor, not here.
+                                </p>
+                            </div>
+
+                            @php($ecosystemPermissions = (bool) \StructureManager\Models\StructureManagerSettings::get('command_board_ecosystem_permissions', false))
+                            @php($mcEventBusAvailable  = class_exists('\ManagerCore\Services\EventBus'))
+
+                            <div class="settings-block">
+                                <h4><i class="fas fa-user-shield"></i> Timers in other plugins
+                                    <span class="badge" style="background:#4338ca; color:#e0e7ff; font-size:0.7em; padding:0.2em 0.5em; vertical-align:middle;">v2.0.5</span>
+                                    <span class="badge" style="background:#5b3fa8; color:#e6dcff; font-size:0.7em; padding:0.2em 0.5em; vertical-align:middle;">MANAGER CORE</span>
+                                </h4>
+
+                                <div class="info-banner mb-3" style="border-left:4px solid #4338ca;">
+                                    <i class="fas fa-share-nodes"></i>
+                                    With Manager Core installed, every board timer is published on the event bus, and
+                                    SeAT Broadcast lists them on its <strong>FC Opportunities</strong> board so an FC can
+                                    call a fleet straight off a timer. Those plugins already honour the corporation and
+                                    role gate on each timer, but they gate their own pages with their own permissions,
+                                    so an FC who cannot open the Structure Board here can still see its timers there.
+                                </div>
+
+                                @if(!$mcEventBusAvailable)
+                                    <div class="info-banner mb-3" style="border-left:4px solid #6c757d;">
+                                        <i class="fas fa-plug-circle-xmark"></i>
+                                        Manager Core is not installed, so no timer leaves this plugin and there is
+                                        nothing for this setting to act on yet. It is safe to set now: it applies
+                                        as soon as Manager Core is in place.
+                                    </div>
+                                @endif
+
+                                <div class="form-group" style="max-width:640px;{{ $mcEventBusAvailable ? '' : ' opacity:0.65;' }}">
+                                    <div class="custom-control custom-switch">
+                                        {{-- Plain checkbox. Absence from the request maps to "0" via
+                                             the booleanToggleKeys block in SettingsController::update(). --}}
+                                        <input type="checkbox" class="custom-control-input"
+                                               id="command_board_ecosystem_permissions"
+                                               name="command_board_ecosystem_permissions"
+                                               value="1"
+                                               {{ $ecosystemPermissions ? 'checked' : '' }}>
+                                        <label class="custom-control-label" for="command_board_ecosystem_permissions">
+                                            <strong>Require Structure Manager permissions in other plugins</strong>
+                                        </label>
+                                    </div>
+                                    <small class="form-text text-muted">
+                                        Default: off, which is how every release before v2.0.5 behaved. When on, each
+                                        published timer carries the permissions a viewer must hold, and a plugin showing it
+                                        checks for <strong>View Structure Board</strong>, plus <strong>View Sensitive Timers</strong>
+                                        on an anchoring or unanchoring timer. Nothing about this plugin's own pages changes
+                                        either way.
+                                        <br><br>
+                                        <strong>Hand out the permission first.</strong> Give the SeAT role your FCs are in
+                                        both their own plugin's permission and Structure Manager's View Structure Board, then
+                                        switch this on. Do it the other way round and their board empties out.
+                                        <br><br>
+                                        Takes effect in SeAT Broadcast v2.0.2 and later. An older version, or any plugin that
+                                        has not been updated for this, carries on as it does today.
+                                    </small>
+                                </div>
+
+                                <div class="info-banner" style="border-left:4px solid #3498db;">
+                                    <i class="fas fa-clock-rotate-left"></i>
+                                    Timers already sitting on another plugin's board keep whatever they were published with.
+                                    Each one picks this up the next time it changes or crosses a reminder stage, so a board
+                                    settles within a day rather than the moment you save.
+                                </div>
                             </div>
                         </div>
 

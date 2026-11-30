@@ -99,6 +99,29 @@ class Timer extends Model
     public const ALL_GROUPS = ['fuel', 'tactical', 'lifecycle', 'sov'];
 
     /**
+     * Event types whose mere existence is intelligence about what we are
+     * doing, rather than about what is being done to us. A hostile who
+     * learns a citadel is anchoring learns where we are expanding, and the
+     * anchoring window is exactly when it is cheapest to kill.
+     *
+     * Published with each timer so a plugin showing it can require
+     * 'command-board.view-sensitive' too. A row carrying its own role gate
+     * needs no extra permission, since the role already holds it.
+     *
+     * Reinforce and fuel timers are deliberately absent: everyone can see a
+     * structure is being shot, and the whole corp needs those.
+     */
+    public const SENSITIVE_EVENT_TYPES = [
+        'anchor_start',
+        'anchoring',
+        'core_awaiting',
+        'onlining',
+        'anchor_complete',
+        'unanchor_start',
+        'unanchor_complete',
+    ];
+
+    /**
      * Event types that describe a state the structure is sitting in rather
      * than a deadline. eve_time is when the state began and nothing in EVE
      * ends it on a clock, so these rows stay on the board until the state
