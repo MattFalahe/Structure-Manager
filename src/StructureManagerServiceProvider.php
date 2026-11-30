@@ -24,6 +24,7 @@ use StructureManager\Console\Commands\CleanupTestDataCommand;
 use StructureManager\Console\Commands\CreateTestUpwellStructuresCommand;
 use StructureManager\Console\Commands\InjectTestNotificationCommand;
 use StructureManager\Console\Commands\BackfillBoardTimersCommand;
+use StructureManager\Console\Commands\PluginHealthCommand;
 use StructureManager\Database\Seeders\ScheduleSeeder;
 use StructureManager\Integrations\ManagerCoreIntegration;
 use StructureManager\Models\Timer;
@@ -86,6 +87,7 @@ class StructureManagerServiceProvider extends AbstractSeatPlugin
             CleanupTestDataCommand::class,
             BackfillBoardTimersCommand::class,
             CleanupPhantomWithdrawalsCommand::class,
+            PluginHealthCommand::class,
         ];
 
         // Path 1: standard registration (runs during console Application bootstrap)

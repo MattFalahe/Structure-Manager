@@ -67,6 +67,11 @@ class NotificationController extends Controller
                 'legacy' => true,
                 'description' => 'CCP legacy structures. May be removed by CCP in a future patch — kept isolated for clean removal.',
             ],
+            'plugin' => [
+                'label' => 'Plugin Health',
+                'legacy' => false,
+                'description' => 'The plugin reporting on itself: configuration it is still waiting on, and anything wrong that would otherwise only show on the Diagnostics page.',
+            ],
         ];
 
         return view('structure-manager::notifications.index', [

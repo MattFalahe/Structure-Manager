@@ -177,6 +177,15 @@ Route::group([
         'middleware' => 'can:structure-manager.admin',
     ]);
 
+    // Which board events count as opsec-sensitive. Its own endpoint rather
+    // than part of the settings form: see the controller for why writing
+    // the row has to be deliberate.
+    Route::post('/settings/sensitive-events', [
+        'as'         => 'structure-manager.settings.sensitive-events',
+        'uses'       => 'SettingsController@saveSensitiveEvents',
+        'middleware' => 'can:structure-manager.admin',
+    ]);
+
     // Re-register pricing preference with Manager Core (Settings > Economics
     // > "Re-register now" button). Idempotent. Lives in the user-request
     // lifecycle, so it's guaranteed to run after every provider has booted

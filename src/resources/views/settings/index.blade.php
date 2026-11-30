@@ -1496,6 +1496,80 @@ docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-com
                                     settles within a day rather than the moment you save.
                                 </div>
                             </div>
+
+                            {{-- Which events are opsec-sensitive. Saved by its own button,
+                                 not with the page's main Save: the row's absence is what
+                                 means "nobody has decided", so writing it must be a
+                                 deliberate act. See SettingsController@saveSensitiveEvents. --}}
+                            @php($sensitivePolicy = app(\StructureManager\Services\SensitiveTimerPolicy::class))
+                            @php($sensitiveConfigured = $sensitivePolicy->isConfigured())
+                            @php($sensitiveCatalogue = $sensitivePolicy->catalogue())
+                            @php($sensitiveGroupLabels = \StructureManager\Services\SensitiveTimerPolicy::GROUP_LABELS)
+                            @php($sensitiveRecommended = \StructureManager\Services\SensitiveTimerPolicy::RECOMMENDED)
+
+                            <div class="settings-block">
+                                <h4><i class="fas fa-user-secret"></i> What counts as sensitive
+                                    <span class="badge" style="background:#4338ca; color:#e0e7ff; font-size:0.7em; padding:0.2em 0.5em; vertical-align:middle;">v2.0.5</span>
+                                </h4>
+
+                                <div class="info-banner mb-3" style="border-left:4px solid #4338ca;">
+                                    <i class="fas fa-circle-question"></i>
+                                    There is no right answer to this, so it is yours to set. A wormhole group and a
+                                    sov-holding alliance disagree about whether "a structure is anchoring" is a secret
+                                    at all. Tick what your corporation treats as sensitive. A ticked event shows only
+                                    to holders of <strong>View Sensitive Timers</strong>, to anyone matching the role
+                                    set on an individual timer, and to board admins. Nothing else about the board
+                                    changes.
+                                </div>
+
+                                @if(!$sensitiveConfigured)
+                                    <div class="info-banner mb-3" style="border-left:4px solid #e0a800;">
+                                        <i class="fas fa-triangle-exclamation"></i>
+                                        <strong>Nobody has decided yet.</strong> Until you save this, nothing is treated
+                                        as sensitive and the board behaves exactly as it did before v2.0.5. The boxes
+                                        below start on my recommendation, the deployment and removal events: they say
+                                        what you are doing rather than what is being done to you, and a new structure
+                                        is cheapest to kill during its anchoring window. Save an empty list if your
+                                        corporation treats none of it as secret. Either way, the reminder on the
+                                        Structure Board goes once you have saved.
+                                    </div>
+                                @endif
+
+                                @foreach($sensitiveCatalogue as $groupKey => $groupRows)
+                                    <h5 style="margin-top:1rem;">{{ $sensitiveGroupLabels[$groupKey] ?? ucfirst($groupKey) }}</h5>
+                                    <div style="margin-bottom:0.75rem;">
+                                        @foreach($groupRows as $row)
+                                            <div class="custom-control custom-checkbox" style="padding:0.35rem 0 0.35rem 1.75rem;">
+                                                <input type="checkbox" class="custom-control-input sm-sensitive-type"
+                                                       id="sensitive_{{ $row['type'] }}"
+                                                       name="sensitive_event_types[]"
+                                                       value="{{ $row['type'] }}"
+                                                       data-recommended="{{ in_array($row['type'], $sensitiveRecommended, true) ? '1' : '0' }}"
+                                                       {{ $row['sensitive'] ? 'checked' : '' }}>
+                                                <label class="custom-control-label" for="sensitive_{{ $row['type'] }}">
+                                                    <strong>{{ $row['label'] }}</strong>
+                                                    <br><small class="text-muted">{{ $row['reveals'] }}</small>
+                                                </label>
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                @endforeach
+
+                                <div style="margin-top:1rem;">
+                                    <button type="button" class="btn btn-sm-primary" onclick="saveSensitiveEvents()">
+                                        <i class="fas fa-save"></i> Save sensitive events
+                                    </button>
+                                    <button type="button" class="btn btn-secondary" onclick="sensitiveUseRecommended()">
+                                        Use the recommended set
+                                    </button>
+                                    <button type="button" class="btn btn-secondary" onclick="sensitiveClearAll()">
+                                        Clear all
+                                    </button>
+                                    <small class="form-text text-muted" style="margin-top:0.5rem;">
+                                        This button saves only this list. The page's main Save button leaves it alone.
+                                    </small>
+                                </div>
+                            </div>
                         </div>
 
                         {{-- =================== ECONOMICS SECTION =================== --}}
@@ -1844,6 +1918,35 @@ function deleteWebhook(id) {
     $('<input type="hidden" name="_token">').val('{{ csrf_token() }}').appendTo($form);
     $('<input type="hidden" name="_method" value="DELETE">').appendTo($form);
     $form.appendTo('body').submit();
+}
+
+// Saves the sensitive-event list on its own. The boxes sit inside the page's
+// main settings form, which deliberately ignores them, so they are posted
+// here instead. Same explicit-form approach as deleteWebhook above: @csrf
+// inside a JS string does not produce a usable token input.
+function saveSensitiveEvents() {
+    const action = '{{ route("structure-manager.settings.sensitive-events") }}';
+    const $form = $('<form method="POST"></form>').attr('action', action);
+    $('<input type="hidden" name="_token">').val('{{ csrf_token() }}').appendTo($form);
+
+    // Nothing ticked posts no entries at all, which the controller reads as
+    // "this corporation treats none of it as sensitive". That is a decision,
+    // not an empty submission.
+    $('.sm-sensitive-type:checked').each(function () {
+        $('<input type="hidden" name="sensitive_event_types[]">').val($(this).val()).appendTo($form);
+    });
+
+    $form.appendTo('body').submit();
+}
+
+function sensitiveUseRecommended() {
+    $('.sm-sensitive-type').each(function () {
+        $(this).prop('checked', String($(this).data('recommended')) === '1');
+    });
+}
+
+function sensitiveClearAll() {
+    $('.sm-sensitive-type').prop('checked', false);
 }
 
 function testWebhook(id) {

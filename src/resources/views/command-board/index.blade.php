@@ -346,6 +346,8 @@
         <div class="alert alert-danger">{{ session('error') }}</div>
     @endif
 
+    @include('structure-manager::command-board._sensitive_setup_notice')
+
     <div class="cb-header-actions">
         {{-- 2026-05-13: the ICS / external-calendar-subscription button + modal
              that previously sat here was removed before the v2.0.0 release

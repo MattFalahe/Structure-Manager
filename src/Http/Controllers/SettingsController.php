@@ -11,6 +11,7 @@ use StructureManager\Models\NotificationCategory;
 use StructureManager\Models\StructureManagerSettings;
 use StructureManager\Models\WebhookConfiguration;
 use StructureManager\Services\DiscordRoleResolver;
+use StructureManager\Services\SensitiveTimerPolicy;
 
 /**
  * Controller for plugin settings management
@@ -81,6 +82,11 @@ class SettingsController extends Controller
                 'label' => 'POS (Legacy Starbases)',
                 'legacy' => true,
                 'description' => 'CCP legacy structures. May be removed by CCP in a future patch — kept isolated for clean removal.',
+            ],
+            'plugin' => [
+                'label' => 'Plugin Health',
+                'legacy' => false,
+                'description' => 'The plugin reporting on itself: configuration it is still waiting on, and anything wrong that would otherwise only show on the Diagnostics page.',
             ],
         ];
 
@@ -555,6 +561,41 @@ class SettingsController extends Controller
      * registerDefault() helper updates the existing row only when the
      * admin hasn't overridden via MC's pricing-preferences page.
      */
+    /**
+     * Save which board events this corporation treats as opsec-sensitive.
+     *
+     * Its own action rather than part of the settings form on purpose. The
+     * settings page is one form covering every section, so if these boxes
+     * were saved with it, an admin changing a POS threshold would silently
+     * adopt the recommended list and start hiding anchoring timers. Writing
+     * the row has to be a deliberate act, because the absence of the row is
+     * what means "nobody has decided yet".
+     */
+    public function saveSensitiveEvents(Request $request, SensitiveTimerPolicy $policy)
+    {
+        $back = route('structure-manager.settings') . '#board';
+
+        $types = $request->input('sensitive_event_types', []);
+        if (!is_array($types)) {
+            $types = [];
+        }
+
+        $policy->save($types);
+        StructureManagerSettings::clearCache();
+
+        $saved = $policy->types();
+        $message = $saved === []
+            ? 'Saved: no board event is treated as opsec-sensitive, so every event stays visible to anyone who can see the board.'
+            : sprintf(
+                'Saved: %d event %s now opsec-sensitive. Only holders of View Sensitive Timers, or of the role on an individual timer, will see %s on the Structure Board.',
+                count($saved),
+                count($saved) === 1 ? 'type is' : 'types are',
+                count($saved) === 1 ? 'it' : 'them'
+            );
+
+        return redirect($back)->with('success', $message);
+    }
+
     public function reRegisterPricing(Request $request)
     {
         // The page's section-switcher JS reads window.location.hash on load,

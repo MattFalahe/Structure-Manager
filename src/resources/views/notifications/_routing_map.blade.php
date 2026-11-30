@@ -128,7 +128,7 @@
     // Build the routing snapshot. For each category we resolve every bound
     // webhook to the role that would actually be mentioned, using the same
     // three-tier precedence WebhookDispatcher::resolveBindings() applies.
-    $routingNamespaces = ['upwell', 'events', 'pos'];
+    $routingNamespaces = ['upwell', 'events', 'pos', 'plugin'];
     $routeStatTotal    = 0;
     $routeStatEnabled  = 0;
     $routeStatRouted   = 0;   // enabled + at least one live destination
@@ -218,6 +218,7 @@
             <div class="routing-ns-label">
                 @if($rns === 'upwell') <i class="fas fa-building"></i>
                 @elseif($rns === 'events') <i class="fas fa-bolt"></i>
+                @elseif($rns === 'plugin') <i class="fas fa-heart-pulse"></i>
                 @else <i class="fas fa-broadcast-tower"></i>
                 @endif
                 {{ $namespaces[$rns]['label'] }}

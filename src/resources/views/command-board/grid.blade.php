@@ -160,6 +160,8 @@
         <div class="alert alert-success">{{ session('success') }}</div>
     @endif
 
+    @include('structure-manager::command-board._sensitive_setup_notice')
+
     <div class="cb-grid-link-back">
         <a href="{{ route('structure-manager.command-board.index') }}" class="btn btn-sm btn-outline-secondary">
             <i class="fas fa-list"></i> Back to timeline

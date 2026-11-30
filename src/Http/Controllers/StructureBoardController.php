@@ -118,6 +118,10 @@ class StructureBoardController extends Controller
             'canViewSensitive'     => $user->can('structure-manager.command-board.view-sensitive') || $isBoardAdmin,
             'defaultOpsecRoleId'   => $defaultOpsecRoleId,
             'defaultWindowDays'    => $defaultDays,
+            // Only for someone who can open Settings. command-board.admin is
+            // not enough: the settings route needs structure-manager.admin.
+            'sensitiveNeedsSetup'  => ($user->can('structure-manager.admin') || $user->isAdmin())
+                                      && !app(\StructureManager\Services\SensitiveTimerPolicy::class)->isConfigured(),
             'structureTypeOptions' => $structureTypeOptions,
         ]);
     }
@@ -248,6 +252,8 @@ class StructureBoardController extends Controller
             'userCorps'     => $userCorps,
             'corpFilter'    => $corpFilter ?? 'all_mine',
             'isBoardAdmin'  => $isBoardAdmin,
+            'sensitiveNeedsSetup' => ($user->can('structure-manager.admin') || $user->isAdmin())
+                                     && !app(\StructureManager\Services\SensitiveTimerPolicy::class)->isConfigured(),
             'prevMonthIso'  => $monthStart->copy()->subMonthNoOverflow()->format('Y-m'),
             'nextMonthIso'  => $monthStart->copy()->addMonthNoOverflow()->format('Y-m'),
         ]);

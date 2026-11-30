@@ -9,7 +9,8 @@ Each version entry lists key changes for easier reference and upgrade planning.
 
 Follows a **newly deployed Upwell structure all the way to online** on the Structure Board, alerts when it starts waiting for its Quantum Core, and **reminds you until the core is in**.
 
-- **Backwards compatible.** Two forward-only migrations: one seeds the new `events.quantum_core` notification category, the other adds a nullable `fuel_event_status` column to `structure_notification_status`. Both are additive and guarded, and nothing already stored is changed.
+- **Backwards compatible.** Three forward-only migrations: two seed the new `events.quantum_core` and `plugin.health` notification categories, the third adds a nullable `fuel_event_status` column to `structure_notification_status`. All additive and guarded, and nothing already stored is changed. No timer is reclassified and no permission anyone holds changes meaning.
+- **Two things to decide**, both asked for rather than guessed: which board events your corporation treats as sensitive, and whether other plugins should be held to this one's permissions. Until you answer the first, nothing is treated as sensitive and the board behaves as it did before; the second is off by default.
 - **One thing to configure:** the Quantum Core category is not bound to a webhook, so nothing new reaches Discord until you bind it in the Notifications panel.
 
 > When a structure went down, the Structure Board showed its 15 minute deployment timer and nothing after it. The structure then spends 24 hours anchoring and waits for its Quantum Core, vulnerable for as long as the core is missing, and nothing tracked either stage. EVE says when the wait begins but never when the core goes in, so each stage is now followed from both the notifications and SeAT's structure data.
@@ -33,12 +34,29 @@ Follows a **newly deployed Upwell structure all the way to online** on the Struc
 - Mining Manager's Extraction Simulator uses it to set a refinery's Moon Drill and a Metenox's fuel against what each would earn.
 - When a price is missing, or the Economics integration is set to Disabled, the amounts still come back but no ISK total does, so a cost is never quietly left out.
 
+### 🤫 You choose what counts as sensitive
+
+- **View Sensitive Timers now gates something.** It has been in SeAT's role editor since v2.0.0, and its description promised that anchoring and unanchoring timers were hidden from anyone who did not hold it. Nothing ever read it. It works now.
+- **What counts as sensitive is yours to set**, under Settings > Structure Board. Every board event is listed with a line on what it gives away, because that is the thing you are judging: an anchoring timer says where you are expanding and when the structure is cheapest to kill, while a reinforce timer says only what the people shooting it already set. Tick what your corporation treats as secret.
+- A ticked event shows only to holders of **View Sensitive Timers**, to anyone matching the role set on an individual timer, and to board admins. The corporation gate is untouched, and dismissing or deleting a timer is unaffected.
+- **Nothing is sensitive until you decide**, so the board behaves exactly as it did before this release. Admins get a reminder on the Structure Board asking them to decide, which clears as soon as they save, including saving an empty list. That reminder cannot be dismissed, because the plugin notifies rather than letting an alert be waved away.
+- The boxes start on my recommendation, the deployment and removal events, and it is only a recommendation. A wormhole group and a sov-holding alliance genuinely disagree about whether "a structure is anchoring" is a secret at all, which is why this is a question rather than a verdict.
+- Your choice is the same list other plugins are held to when the switch below is on.
+
+### 🩺 Plugin Health
+
+- **A new `plugin.health` notification category**, in a group of its own in the Notifications panel, for the plugin reporting on itself rather than on EVE. An admin wants it; a fleet channel does not.
+- It carries what the install is waiting on and anything that quietly cannot work: an enabled category bound to no webhook, no webhook configured at all, pre-timer reminders switched on without Manager Core. An enabled category bound to nothing is the quietest failure here, because everything looks configured and no message is ever sent.
+- **Sent when the list changes, then weekly while anything is still outstanding**, and once more as an all-clear when everything has been dealt with. That is deduplication, not suppression: there is no mute, no snooze and no acknowledge, and nothing is ever dropped.
+- Not auto-bound, like every other category, so bind it in the Notifications panel to receive it. The Structure Board reminder above does not wait for a binding.
+- `structure-manager:plugin-health --show` prints the list without sending anything. It also runs daily on its own.
+
 ### 🔐 Your permissions, honoured by other plugins
 
 - With Manager Core installed, every Structure Board timer goes out on the event bus, and SeAT Broadcast lists it on its **FC Opportunities** board. It honours the corporation and role gate on each timer, but it gates its own page with its own permission, so an FC who cannot open the Structure Board here could still read its timers there.
-- **Settings > Structure Board** is a new section holding one switch: **Require Structure Manager permissions in other plugins**. With it on, each published timer carries what a viewer must hold, and a plugin showing that timer checks for it: **View Structure Board**, plus **View Sensitive Timers** on an anchoring or unanchoring timer.
+- **Settings > Structure Board** is a new section holding one switch: **Require Structure Manager permissions in other plugins**. With it on, each published timer carries what a viewer must hold, and a plugin showing that timer checks for it: **View Structure Board**, plus **View Sensitive Timers** on an event you have marked sensitive.
 - **Off by default**, because switching it on can take rows off an FC's board in another plugin. Give the SeAT role your FCs are in View Structure Board first, then switch it on.
-- A timer carrying its own role gate needs View Structure Board alone. The role gate already holds it to that role, which is how the board itself reads an anchoring timer.
+- A timer carrying its own role gate needs View Structure Board alone. The role gate already holds it to that role, which is the same rule the board itself applies.
 - Nothing about this plugin's own pages changes either way, and nothing already published is rewritten. A timer picks the requirement up the next time it changes or crosses a reminder stage, so another plugin's board settles within a day rather than the moment you save.
 - Takes effect in SeAT Broadcast 2.0.2 and later. An older version, and any plugin not yet updated for this, carries on as it does today.
 
@@ -67,7 +85,9 @@ Follows a **newly deployed Upwell structure all the way to online** on the Struc
 
 ### 🚀 Upgrade
 
-Pull and restart the stack as usual. The migrations and the new schedule entry apply themselves on restart. Then bind a webhook to **Quantum Core** in the Notifications panel if you want the alerts and reminders.
+Pull and restart the stack as usual. The migrations and the new schedule entry apply themselves on restart. Then bind a webhook to **Quantum Core** in the Notifications panel if you want the alerts and reminders, and to **Plugin Health** if you want the plugin to tell you when it needs something.
+
+**Admins will see a reminder on the Structure Board asking which events are sensitive.** Nothing is hidden until you answer, so there is no rush and no surprise, and saving an empty list is a valid answer that clears the reminder. Decide before switching on "Require Structure Manager permissions in other plugins", because the two share the same list.
 
 **With Mining Manager installed, a refinery that is already low on fuel can raise Extraction at Risk straight away.** One below 7 days with an extraction running is reported on the first run after the upgrade, unless Mining Manager has already warned about that extraction.
 

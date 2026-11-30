@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Illuminate\Support\Str;
 use StructureManager\Models\StructureManagerSettings;
 use StructureManager\Models\Timer;
+use StructureManager\Services\SensitiveTimerPolicy;
 
 /**
  * Builds a contract-conforming `structure_manager.timer.*` event payload.
@@ -67,8 +68,8 @@ use StructureManager\Models\Timer;
  *                                       empty means no extra gate, which is the
  *                                       default and what every install got
  *                                       before this field existed
- *                                   sensitive  bool  the row is opsec-sensitive
- *                                       (anchoring / unanchoring), for labelling
+ *                                   sensitive  bool  this corporation calls the
+ *                                       event opsec-sensitive, for labelling
  *
  * Additional flavor-specific fields can be passed via $extras and survive
  * verbatim alongside the contract scaffold.
@@ -209,7 +210,7 @@ final class TimerEventEnvelope
      */
     private static function buildVisibility(Timer $timer): array
     {
-        $sensitive = in_array((string) $timer->event_type, Timer::SENSITIVE_EVENT_TYPES, true);
+        $sensitive = app(SensitiveTimerPolicy::class)->isSensitive($timer->event_type);
 
         $required = [];
         if (self::enforcesPermissions()) {

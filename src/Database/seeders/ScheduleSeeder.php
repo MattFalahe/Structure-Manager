@@ -155,6 +155,20 @@ class ScheduleSeeder extends AbstractScheduleSeeder
                 'ping_after' => null,
             ],
 
+            // What the install still needs configuring, and anything that
+            // cannot reach Discord. Daily is plenty: the job only sends when
+            // the list has changed, or weekly while something is outstanding.
+            // Off the hour and clear of both the nightly run and the 3 AM
+            // cleanup, so it is never queued behind heavy work.
+            [
+                'command' => 'structure-manager:plugin-health',
+                'expression' => '17 4 * * *',
+                'allow_overlap' => false,
+                'allow_maintenance' => false,
+                'ping_before' => null,
+                'ping_after' => null,
+            ],
+
             // Family B timer-lifecycle event publishes — without this scheduled,
             // structure_manager.timer.upcoming_24h / upcoming_1h / elapsed events
             // never fire, so subscribers (Pings, etc.) get nothing.

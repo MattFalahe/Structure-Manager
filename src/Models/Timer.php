@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
+use StructureManager\Services\SensitiveTimerPolicy;
 
 /**
  * A Structure Board timer row.
@@ -98,28 +99,6 @@ class Timer extends Model
 
     public const ALL_GROUPS = ['fuel', 'tactical', 'lifecycle', 'sov'];
 
-    /**
-     * Event types whose mere existence is intelligence about what we are
-     * doing, rather than about what is being done to us. A hostile who
-     * learns a citadel is anchoring learns where we are expanding, and the
-     * anchoring window is exactly when it is cheapest to kill.
-     *
-     * Published with each timer so a plugin showing it can require
-     * 'command-board.view-sensitive' too. A row carrying its own role gate
-     * needs no extra permission, since the role already holds it.
-     *
-     * Reinforce and fuel timers are deliberately absent: everyone can see a
-     * structure is being shot, and the whole corp needs those.
-     */
-    public const SENSITIVE_EVENT_TYPES = [
-        'anchor_start',
-        'anchoring',
-        'core_awaiting',
-        'onlining',
-        'anchor_complete',
-        'unanchor_start',
-        'unanchor_complete',
-    ];
 
     /**
      * Event types that describe a state the structure is sitting in rather
@@ -291,7 +270,7 @@ class Timer extends Model
         $corpIds  = $this->resolveUserCorpIds($user);
         $roleIds  = $user->roles->pluck('id')->all();
 
-        return $query->where(function ($q) use ($corpIds) {
+        $query->where(function ($q) use ($corpIds) {
                 $q->whereNull('corporation_id');
                 if (!empty($corpIds)) {
                     $q->orWhereIn('corporation_id', $corpIds);
@@ -303,6 +282,25 @@ class Timer extends Model
                     $q->orWhereIn('role_id', $roleIds);
                 }
             });
+
+        // Opsec-sensitive events, which this corporation chooses for itself.
+        // Hidden unless the viewer holds 'command-board.view-sensitive', or
+        // the row carries a role gate, in which case the role filter above
+        // has already held them to that role. While nobody has chosen, the
+        // list is empty and nothing is hidden, which is how an install
+        // upgrading from an earlier release keeps behaving as it did.
+        $sensitive = app(SensitiveTimerPolicy::class)->types();
+
+        if ($sensitive !== []
+            && !$user->can('structure-manager.command-board.view-sensitive')
+            && !$user->can('structure-manager.command-board.admin')) {
+            $query->where(function ($q) use ($sensitive) {
+                $q->whereNotIn('event_type', $sensitive)
+                  ->orWhereNotNull('role_id');
+            });
+        }
+
+        return $query;
     }
 
     /**

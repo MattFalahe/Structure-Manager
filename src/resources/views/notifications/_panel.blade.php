@@ -374,7 +374,7 @@
     @php($nsHasMcRequired = collect($categories['events'] ?? collect())->contains(fn($c) => str_starts_with($c->category_key, 'pre_timer_')))
 
     {{-- Categories by namespace --}}
-    @foreach(['upwell', 'events', 'pos'] as $ns)
+    @foreach(['upwell', 'events', 'pos', 'plugin'] as $ns)
         @php($nsCategories = $categories[$ns] ?? collect())
         @if($nsCategories->isEmpty()) @continue @endif
         @php($nsMeta = $namespaces[$ns])
@@ -384,6 +384,7 @@
                 <h3>
                     @if($ns === 'upwell')  <i class="fas fa-building"></i>
                     @elseif($ns === 'events') <i class="fas fa-bolt"></i>
+                    @elseif($ns === 'plugin') <i class="fas fa-heart-pulse"></i>
                     @else <i class="fas fa-broadcast-tower"></i>
                     @endif
                     {{ $nsMeta['label'] }}
