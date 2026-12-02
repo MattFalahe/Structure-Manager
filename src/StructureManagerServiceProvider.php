@@ -188,6 +188,13 @@ class StructureManagerServiceProvider extends AbstractSeatPlugin
             }
         }
 
+        // Tells Manager Core which build runs here, in every process, so it
+        // stays outside the cache guard above. Guarded on Ecosystem itself,
+        // which a Manager Core older than 1.2.1 lacks.
+        if (class_exists(\ManagerCore\Ecosystem::class)) {
+            \ManagerCore\Ecosystem::announce('structure-manager');
+        }
+
         // Family B (cross-plugin timer.* events): observer fires
         // structure_manager.timer.created / .updated / .dismissed on Timer
         // row transitions. No-op when MC is absent (publisher checks).

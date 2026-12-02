@@ -50,6 +50,7 @@ Follows a **newly deployed Upwell structure all the way to online** on the Struc
 - **Sent when the list changes, then weekly while anything is still outstanding**, and once more as an all-clear when everything has been dealt with. That is deduplication, not suppression: there is no mute, no snooze and no acknowledge, and nothing is ever dropped.
 - Not auto-bound, like every other category, so bind it in the Notifications panel to receive it. The Structure Board reminder above does not wait for a binding.
 - `structure-manager:plugin-health --show` prints the list without sending anything. It also runs daily on its own.
+- **Structure Manager announces itself to Manager Core**, which does the cross-plugin half of this. With Manager Core 1.2.1 or newer, its Diagnostics shows which version is installed and when it last checked in, and its Watchdog warns if Structure Manager stops loading or a link to it breaks. With an older Manager Core nothing is sent.
 
 ### 🔐 Your permissions, honoured by other plugins
 
