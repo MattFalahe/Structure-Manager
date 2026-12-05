@@ -304,11 +304,33 @@ class DiagnosticController extends Controller
         //                    writes both tables eagerly
         $hasMcTable = \Illuminate\Support\Facades\Schema::hasTable('manager_core_esi_notifications');
 
+        // Manager Core 1.1.0 and later record what became of each notification
+        // at each handler. One that was too old for this plugin's handler, or
+        // whose handler failed, is never marked dispatched, so without this
+        // it would read as pending for ever.
+        $hasDeliveries = $hasMcTable
+            && \Illuminate\Support\Facades\Schema::hasTable('manager_core_esi_notification_deliveries');
+
         $query = DB::table('character_notifications as cn')
             ->leftJoin('structure_manager_esi_notifications as sm', 'cn.notification_id', '=', 'sm.notification_id');
 
         if ($hasMcTable) {
             $query->leftJoin('manager_core_esi_notifications as mc', 'cn.notification_id', '=', 'mc.notification_id');
+        }
+
+        if ($hasDeliveries) {
+            // MIN puts failed ahead of handled, queued and too_old, so a
+            // failure is never hidden behind another handler's success.
+            $deliveries = DB::table('manager_core_esi_notification_deliveries')
+                ->where('plugin', 'structure-manager')
+                ->whereBetween('notification_id', [
+                    TestDataGenerator::NOTIFICATION_ID_MIN,
+                    TestDataGenerator::NOTIFICATION_ID_MAX,
+                ])
+                ->groupBy('notification_id')
+                ->select('notification_id', DB::raw('MIN(status) as status'), DB::raw('MAX(detail) as detail'), DB::raw('MAX(created_at) as recorded_at'));
+
+            $query->leftJoinSub($deliveries, 'd', 'cn.notification_id', '=', 'd.notification_id');
         }
 
         $select = [
@@ -322,6 +344,11 @@ class DiagnosticController extends Controller
             $select[] = 'mc.dispatched as mc_dispatched';
             $select[] = DB::raw('mc.dispatched_at as mc_dispatched_at');
         }
+        if ($hasDeliveries) {
+            $select[] = 'd.status as mc_delivery_status';
+            $select[] = 'd.detail as mc_delivery_detail';
+            $select[] = 'd.recorded_at as mc_delivery_at';
+        }
 
         $recent = $query
             ->whereBetween('cn.notification_id', [
@@ -333,23 +360,32 @@ class DiagnosticController extends Controller
             ->get($select)
             ->map(function ($r) use ($hasMcTable) {
                 // Status priority:
-                //   processed: either SM's table marks processed=1 OR MC's table marks dispatched=1
+                //   processed: SM's table marks processed=1, MC handed it to
+                //              SM's handler, or MC's table marks dispatched=1
+                //   failed / too_old: MC recorded that outcome for SM's handler
                 //   pending:   row exists in either table but flag is 0
                 //   queued:    no row in either table yet
                 $smDone = ($r->sm_processed ?? null) ? true : false;
                 $smRow  = property_exists($r, 'sm_processed') && $r->sm_processed !== null;
                 $mcDone = $hasMcTable ? (($r->mc_dispatched ?? null) ? true : false) : false;
                 $mcRow  = $hasMcTable && property_exists($r, 'mc_dispatched') && $r->mc_dispatched !== null;
+                $delivery = $r->mc_delivery_status ?? null;
+                $detail = null;
 
-                if ($smDone || $mcDone) {
+                if ($smDone || $mcDone || $delivery === 'handled' || $delivery === 'queued') {
                     $status = 'processed';
+                } elseif ($delivery === 'failed' || $delivery === 'too_old') {
+                    $status = $delivery;
+                    $detail = $r->mc_delivery_detail ?? null;
                 } elseif ($smRow || $mcRow) {
                     $status = 'pending';
                 } else {
                     $status = 'queued';
                 }
 
-                $processedAt = $r->sm_processed_at ?? ($hasMcTable ? ($r->mc_dispatched_at ?? null) : null);
+                $processedAt = $r->sm_processed_at
+                    ?? ($hasMcTable ? ($r->mc_dispatched_at ?? null) : null)
+                    ?? ($r->mc_delivery_at ?? null);
 
                 return [
                     'notification_id' => (string) $r->notification_id,
@@ -357,6 +393,7 @@ class DiagnosticController extends Controller
                     'timestamp'       => $r->timestamp,
                     'processed'       => $status,
                     'processed_at'    => $processedAt,
+                    'detail'          => $detail,
                 ];
             })
             ->toArray();
@@ -2287,8 +2324,8 @@ class DiagnosticController extends Controller
                 'category'    => 'ESI integration',
                 'default'     => 1,
                 'type'        => 'boolean',
-                'description' => 'Whether SM should request MC fast-poll on its behalf when MC is installed.',
-                'respected_by'=> ['ManagerCoreIntegration::shouldFastPoll()'],
+                'description' => 'Legacy switch. Read only while esi_detection_mode is unset, where 0 means detection is off.',
+                'respected_by'=> ['ManagerCoreIntegration::detectionMode()'],
                 'respected'   => true,
                 'validate'    => function ($v) { return in_array((string) $v, ['0','1','true','false'], true) ? null : 'Must be 0 or 1'; },
             ],
@@ -2306,12 +2343,21 @@ class DiagnosticController extends Controller
                 'category'    => 'ESI integration',
                 'default'     => null,
                 'type'        => 'string',
-                'description' => 'auto | mc | seat. null means auto-detect (default).',
-                'respected_by'=> ['ManagerCoreIntegration'],
+                'description' => 'auto | seat_native | off. Unset falls back to esi_polling_enabled, which reads as auto unless it is 0.',
+                'respected_by'=> [
+                    'ManagerCoreIntegration::detectionMode()',
+                    'ManagerCoreIntegration::isFastPollEnabled()',
+                    'ManagerCoreIntegration::isNativeSweepEnabled()',
+                ],
                 'respected'   => true,
                 'validate'    => function ($v) {
                     if ($v === null || $v === '') return null;
-                    return in_array((string) $v, ['auto','mc','seat'], true) ? null : "Must be 'auto', 'mc', 'seat', or unset";
+                    $modes = [
+                        ManagerCoreIntegration::MODE_AUTO,
+                        ManagerCoreIntegration::MODE_SEAT_NATIVE,
+                        ManagerCoreIntegration::MODE_OFF,
+                    ];
+                    return in_array((string) $v, $modes, true) ? null : "Must be 'auto', 'seat_native', 'off', or unset";
                 },
             ],
             // ----- Reserves / hangars --------------------------------------

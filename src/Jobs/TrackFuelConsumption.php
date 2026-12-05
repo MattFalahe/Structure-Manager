@@ -157,9 +157,13 @@ class TrackFuelConsumption implements ShouldQueue
         // Note: corps with NO owned structures still need their external
         // reserves tracked — we union them in from corporation_assets
         // directly so they don't get missed.
-        try {
-            $corpIds = $structures->pluck('corporation_id')->unique();
+        //
+        // Both lists are set before the try so the depletion pass below
+        // still covers the structure owners if the extra-corps query fails.
+        $corpIds = $structures->pluck('corporation_id')->unique();
+        $extraCorps = collect();
 
+        try {
             // Also include any corp that has CorpSAG fuel ANYWHERE but
             // wasn't already in the structure list (e.g. lost all
             // structures but still has fuel staged in NPC stations).

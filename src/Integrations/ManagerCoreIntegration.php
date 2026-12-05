@@ -2,6 +2,7 @@
 
 namespace StructureManager\Integrations;
 
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -697,22 +698,26 @@ class ManagerCoreIntegration
     }
 
     /**
-     * Publish a `structure.doctrine.changed` EventBus event when a doctrine (or
-     * a compliance setting) changes, so consumers can invalidate any cached
-     * compliance view. No-op when MC's EventBus is absent. The topic must be
-     * registered in \ManagerCore\Topics or the EventBus drops it silently.
+     * Publish `structure.doctrine.changed` when a doctrine (or a compliance
+     * setting) changes, so consumers can invalidate any cached compliance
+     * view. No-op without Manager Core.
+     *
+     * Manager Core's dedup key for this topic is scope, action and changed_at,
+     * so changed_at has to differ per edit. Without it a second "updated" to
+     * the same scope inside the dedup window would be dropped as a repeat.
      *
      * @param array $payload e.g. ['scope_type'=>'corp', 'scope_id'=>123, 'action'=>'created']
      */
     public static function publishDoctrineChanged(array $payload): void
     {
-        if (!class_exists('\ManagerCore\Services\EventBus')) {
+        if (!class_exists(\ManagerCore\Topics::class)) {
             return;
         }
 
+        $payload += ['changed_at' => Carbon::now('UTC')->format('Y-m-d\TH:i:s.u\Z')];
+
         try {
-            app(\ManagerCore\Services\EventBus::class)
-                ->publish('structure.doctrine.changed', 'structure-manager', $payload);
+            \ManagerCore\Topics::publish('structure.doctrine.changed', $payload);
         } catch (\Throwable $e) {
             Log::warning('[Structure Manager] Could not publish structure.doctrine.changed: ' . $e->getMessage());
         }

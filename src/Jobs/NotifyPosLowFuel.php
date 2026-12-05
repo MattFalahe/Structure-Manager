@@ -794,7 +794,9 @@ class NotifyPosLowFuel implements ShouldQueue
         // structure_manager_webhook_deliveries for the diagnostic panel.
         $alertType = $isFinalAlert ? 'FINAL' : $severity;
         $summary = sprintf('%s %s alert — %d POS(es)', $alertType, $category, count($poses));
-        $categoryKey = 'pos.' . strtolower(str_replace('/', '_', $category));
+        // $category is the embed's display label ("Fuel/Charter", "Strontium"),
+        // so map it to the notification category these alerts are bound under.
+        $categoryKey = $category === 'Strontium' ? 'pos.strontium' : 'pos.fuel';
         \StructureManager\Services\WebhookDeliveryService::sendByUrl(
             $webhookUrl,
             $payload,

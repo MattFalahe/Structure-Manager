@@ -2346,18 +2346,39 @@ function testWebhook(id) {
         });
     }
 
+    // Role names are whatever someone with Manage Roles typed on Discord, so
+    // they are escaped before they go into the picker's markup.
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, function (c) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+        });
+    }
+
+    function roleSourcesOf(r) {
+        return (r.sources && r.sources.length) ? r.sources : [r.source];
+    }
+
+    // A role in two sources counts under both, because narrowing the list to
+    // one source has to show everything that source has.
+    function countRolesPerSource(roles) {
+        const perSource = {};
+        roles.forEach(function (r) {
+            roleSourcesOf(r).forEach(function (s) { perSource[s] = (perSource[s] || 0) + 1; });
+        });
+        return perSource;
+    }
+
     function renderInlineRolePickerBody($body, res, pickerId) {
         if (!res.roles || res.roles.length === 0) {
             $body.html(`
                 <div class="alert alert-warning" style="margin-bottom:0;">
-                    <strong>No roles returned from ${res.label || 'provider'}.</strong><br>
+                    <strong>No roles returned from ${escapeHtml(res.label || 'provider')}.</strong><br>
                     Enter the mention manually as <code>&lt;@&amp;ROLE_ID&gt;</code> or raw role ID.
                 </div>`);
             return;
         }
 
-        const perSource = {};
-        res.roles.forEach(function (r) { perSource[r.source] = (perSource[r.source] || 0) + 1; });
+        const perSource = countRolesPerSource(res.roles);
         const sourceLabels = {
             'discord-roles-table':  'SeAT Broadcast',
             'seat-connector':       'SeAT Connector',
@@ -2402,7 +2423,7 @@ function testWebhook(id) {
             const dot = hex
                 ? `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${hex}; margin-right:6px; vertical-align:middle;"></span>`
                 : '';
-            const format = (r.mention_format || ('<@&' + r.id + '>')).replace(/"/g, '&quot;');
+            const format = escapeHtml(r.mention_format || ('<@&' + r.id + '>'));
             const primarySrc = r.source;
             const alsoIn = (r.sources || []).filter(s => s !== primarySrc);
             const primaryBadge = `<span class="badge" style="background:${sourceColors[primarySrc]||'#666'}; color:#000; font-weight:700; font-size:0.65rem; padding:2px 6px; margin-left:4px; vertical-align:middle;">${sourceLabels[primarySrc]||primarySrc}</span>`;
@@ -2410,13 +2431,13 @@ function testWebhook(id) {
                 ? `<span class="badge badge-secondary" style="color:#fff; font-weight:600; font-size:0.65rem; padding:2px 6px; margin-left:2px;" title="Also in: ${alsoIn.map(s => sourceLabels[s]||s).join(', ')}">+${alsoIn.length}</span>`
                 : '';
             html += `<button type="button" class="btn btn-sm btn-outline-primary js-role-pick-btn"
-                data-role-id="${r.id}"
-                data-role-name="${r.name}"
+                data-role-id="${escapeHtml(r.id)}"
+                data-role-name="${escapeHtml(r.name)}"
                 data-mention-format="${format}"
-                data-source="${primarySrc}"
+                data-sources="${escapeHtml(roleSourcesOf(r).join(' '))}"
                 style="text-align:left;">
-                ${dot}${r.name}
-                <small style="opacity:0.55; margin-left:4px;">#${r.id.slice(-6)}</small>
+                ${dot}${escapeHtml(r.name)}
+                <small style="opacity:0.55; margin-left:4px;">#${escapeHtml(String(r.id).slice(-6))}</small>
                 ${primaryBadge}${extraBadge}
             </button>`;
         });
@@ -2431,9 +2452,9 @@ function testWebhook(id) {
             const textV = ($('#' + filterId).val() || '').toLowerCase();
             const srcV  = $('#' + sourceFilterId).val() || '';
             $('#' + listId + ' .js-role-pick-btn').each(function () {
-                const n = ($(this).data('role-name') + ' ' + $(this).data('role-id')).toLowerCase();
-                const s = $(this).data('source');
-                $(this).toggle(n.includes(textV) && (!srcV || s === srcV));
+                const n = ($(this).attr('data-role-name') + ' ' + $(this).attr('data-role-id')).toLowerCase();
+                const s = ($(this).attr('data-sources') || '').split(' ');
+                $(this).toggle(n.includes(textV) && (!srcV || s.indexOf(srcV) !== -1));
             });
         };
         $('#' + filterId).on('input', applyFilter);
@@ -2465,17 +2486,13 @@ function testWebhook(id) {
             if (!res.roles || res.roles.length === 0) {
                 $body.html(`
                     <div class="alert alert-warning">
-                        <strong>No roles returned from ${res.label || 'provider'}.</strong><br>
+                        <strong>No roles returned from ${escapeHtml(res.label || 'provider')}.</strong><br>
                         Enter the mention manually as <code>&lt;@&amp;ROLE_ID&gt;</code> or raw role ID.
                     </div>`);
                 return;
             }
 
-            // Count roles per source (unique by snowflake, but counted per primary tag)
-            const perSource = {};
-            res.roles.forEach(function (r) {
-                perSource[r.source] = (perSource[r.source] || 0) + 1;
-            });
+            const perSource = countRolesPerSource(res.roles);
             const sourceLabels = {
                 // Display names follow the project's canonical naming convention:
                 // "SeAT Broadcast" is the display name for the seat-discord-pings
@@ -2524,7 +2541,7 @@ function testWebhook(id) {
                 const dot = hex
                     ? `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${hex}; margin-right:6px; vertical-align:middle;"></span>`
                     : '';
-                const format = (r.mention_format || ('<@&' + r.id + '>')).replace(/"/g, '&quot;');
+                const format = escapeHtml(r.mention_format || ('<@&' + r.id + '>'));
                 // Source badge: small colored indicator. If role is in multiple sources, show a "+N" tag.
                 // Black text + bold + larger padding keeps the label readable on
                 // the bright accent colors (vs the older near-invisible thin white).
@@ -2535,13 +2552,13 @@ function testWebhook(id) {
                     ? `<span class="badge badge-secondary" style="color:#fff; font-weight:600; font-size:0.65rem; padding:2px 6px; margin-left:2px;" title="Also in: ${alsoIn.map(s => sourceLabels[s]||s).join(', ')}">+${alsoIn.length}</span>`
                     : '';
                 html += `<button type="button" class="btn btn-sm btn-outline-primary js-role-pick-btn"
-                    data-role-id="${r.id}"
-                    data-role-name="${r.name}"
+                    data-role-id="${escapeHtml(r.id)}"
+                    data-role-name="${escapeHtml(r.name)}"
                     data-mention-format="${format}"
-                    data-source="${primarySrc}"
+                    data-sources="${escapeHtml(roleSourcesOf(r).join(' '))}"
                     style="text-align:left;">
-                    ${dot}${r.name}
-                    <small style="opacity:0.55; margin-left:4px;">#${r.id.slice(-6)}</small>
+                    ${dot}${escapeHtml(r.name)}
+                    <small style="opacity:0.55; margin-left:4px;">#${escapeHtml(String(r.id).slice(-6))}</small>
                     ${primaryBadge}${extraBadge}
                 </button>`;
             });
@@ -2552,10 +2569,10 @@ function testWebhook(id) {
                 const textV = ($('#roleFilter').val() || '').toLowerCase();
                 const srcV  = $('#sourceFilter').val() || '';
                 $('#roleList .js-role-pick-btn').each(function () {
-                    const n = ($(this).data('role-name') + ' ' + $(this).data('role-id')).toLowerCase();
-                    const s = $(this).data('source');
+                    const n = ($(this).attr('data-role-name') + ' ' + $(this).attr('data-role-id')).toLowerCase();
+                    const s = ($(this).attr('data-sources') || '').split(' ');
                     const matchesText = n.includes(textV);
-                    const matchesSrc = !srcV || s === srcV;
+                    const matchesSrc = !srcV || s.indexOf(srcV) !== -1;
                     $(this).toggle(matchesText && matchesSrc);
                 });
             };

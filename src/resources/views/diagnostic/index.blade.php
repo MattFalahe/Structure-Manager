@@ -2132,7 +2132,7 @@
                         <i class="fas fa-sync"></i> Refresh
                     </button>
                 </h5>
-                <small style="color:#8b95a5;">Last 10 injected notifications. Status reflects whether SM's process-notifications job has dispatched them yet (auto-refresh every 30s).</small>
+                <small style="color:#8b95a5;">Last 10 injected notifications. Status shows whether each one has reached Structure Manager's handler yet, through Manager Core or SM's own process-notifications job, and why not when Manager Core skipped it (auto-refresh every 30s).</small>
                 <table class="table table-sm" style="margin-top:0.6rem; color:#dfe3eb;">
                     <thead style="color:#9aa3b3; font-size:0.78rem; text-transform:uppercase;">
                         <tr>
@@ -2151,10 +2151,17 @@
                                 <td>
                                     @if($r['processed'] === 'processed')
                                         <span class="diag-badge info">processed</span>
+                                    @elseif($r['processed'] === 'failed')
+                                        <span class="diag-badge error">failed</span>
+                                    @elseif($r['processed'] === 'too_old')
+                                        <span class="diag-badge warning">too old</span>
                                     @elseif($r['processed'] === 'pending')
                                         <span class="diag-badge warning">pending</span>
                                     @else
                                         <span class="diag-badge">queued</span>
+                                    @endif
+                                    @if(!empty($r['detail']))
+                                        <div style="color:#8b95a5; font-size:0.75rem; margin-top:2px;">{{ $r['detail'] }}</div>
                                     @endif
                                 </td>
                             </tr>
@@ -2501,16 +2508,21 @@
                 return;
             }
             const rows = state.recent.map(function (r) {
-                const status = r.processed === 'processed'
-                    ? '<span class="diag-badge info">processed</span>'
-                    : r.processed === 'pending'
-                        ? '<span class="diag-badge warning">pending</span>'
-                        : '<span class="diag-badge">queued</span>';
+                const badges = {
+                    processed: '<span class="diag-badge info">processed</span>',
+                    failed:    '<span class="diag-badge error">failed</span>',
+                    too_old:   '<span class="diag-badge warning">too old</span>',
+                    pending:   '<span class="diag-badge warning">pending</span>',
+                };
+                const status = badges[r.processed] || '<span class="diag-badge">queued</span>';
+                const detail = r.detail
+                    ? '<div style="color:#8b95a5; font-size:0.75rem; margin-top:2px;">' + $('<div>').text(r.detail).html() + '</div>'
+                    : '';
                 return '<tr>'
                     + '<td>' + $('<div>').text(r.type).html() + '</td>'
                     + '<td style="font-family:monospace; font-size:0.78rem;">' + $('<div>').text(r.notification_id).html() + '</td>'
                     + '<td style="font-size:0.85rem;">' + $('<div>').text(r.timestamp).html() + '</td>'
-                    + '<td>' + status + '</td>'
+                    + '<td>' + status + detail + '</td>'
                     + '</tr>';
             }).join('');
             $tbody.html(rows);

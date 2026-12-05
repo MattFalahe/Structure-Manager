@@ -237,7 +237,7 @@ class StructureEventHandler
             \StructureManager\Services\WebhookDeliveryService::sendByUrl(
                 $binding['webhook_url'],
                 $finalPayload,
-                $category,
+                'events.' . $categoryKey,
                 "{$notification->type} (notification #{$notification->notification_id})"
             );
         }
