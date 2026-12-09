@@ -713,6 +713,7 @@ class StructureEventHandler
      *   StructureLostShields / SkyhookLostShields → structure.alert.shield_reinforced
      *   StructureLostArmor                        → structure.alert.armor_reinforced
      *   StructureDestroyed / SkyhookDestroyed     → structure.alert.destroyed
+     *   OwnershipTransferred                      → structure.alert.transferred
      *
      * hull_reinforced comes from TrackStructurePresence, which reads the state
      * column, because CCP's notifications don't mark the start of hull
@@ -738,12 +739,17 @@ class StructureEventHandler
             'StructureAnchoring', 'AllAnchoringMsg'             => 'anchoring_started',
             'SovStructureReinforced'                            => 'sov_reinforced',
             'EntosisCaptureStarted', 'SovCommandNodeEventStarted' => 'entosis_in_progress',
+            'OwnershipTransferred'                              => 'transferred',
             default                                              => null,
         };
 
         if ($alertFlavor === null) {
             return;
         }
+
+        // A transfer is no attack: its charID is the director who handed the
+        // structure over, so none of it goes into the attacker fields.
+        $isTransfer = $alertFlavor === 'transferred';
 
         if (!class_exists('\\ManagerCore\\Services\\EventBus')) {
             return;
@@ -833,11 +839,11 @@ class StructureEventHandler
         // a single attacker_resolution_status so subscribers can label "(name
         // pending)" / "Aggressor pending verification" instead of rendering
         // "Unknown" or omitting the data.
-        $attackerCharacterId   = isset($data['charID'])     ? (int) $data['charID']     : null;
-        $attackerCorporationId = isset($data['corpID'])     ? (int) $data['corpID']     : null;
-        $attackerAllianceId    = isset($data['allianceID']) ? (int) $data['allianceID'] : null;
-        $attackerCorporation   = $data['corpName']     ?? null;
-        $attackerAlliance      = $data['allianceName'] ?? null;
+        $attackerCharacterId   = !$isTransfer && isset($data['charID'])     ? (int) $data['charID']     : null;
+        $attackerCorporationId = !$isTransfer && isset($data['corpID'])     ? (int) $data['corpID']     : null;
+        $attackerAllianceId    = !$isTransfer && isset($data['allianceID']) ? (int) $data['allianceID'] : null;
+        $attackerCorporation   = $isTransfer ? null : ($data['corpName'] ?? null);
+        $attackerAlliance      = $isTransfer ? null : ($data['allianceName'] ?? null);
 
         // Resolve attacker identity via the unified IdResolver. Three-tier
         // chain: SeAT's character_infos / universe_names → 7-day Laravel
@@ -867,7 +873,9 @@ class StructureEventHandler
         //   resolved   = full identity (charID + name)
         //   partial    = some IDs/names but no full character resolution
         //   unresolved = nothing useful
-        if ($attackerCharacterId && $attackerCharacterName) {
+        if ($isTransfer) {
+            $attackerResolutionStatus = null;
+        } elseif ($attackerCharacterId && $attackerCharacterName) {
             $attackerResolutionStatus = 'resolved';
         } elseif ($attackerCharacterId || $attackerCorporationId || $attackerCorporation || $attackerAlliance) {
             $attackerResolutionStatus = 'partial';
@@ -898,6 +906,7 @@ class StructureEventHandler
             //   anchoring_started                              = warning (24h timer, planning event)
             'severity'                  => match ($alertFlavor) {
                 'anchoring_started' => 'warning',
+                'transferred'       => 'info',
                 default             => 'critical',
             },
             'source_reference'          => isset($notification->notification_id)
@@ -956,6 +965,35 @@ class StructureEventHandler
             $context['killmail_url']       = null; // Could be enriched via zKillboard later (LOW-confidence cross-ref)
             $context['final_timer_result'] = 'destroyed_via_notification';
             $context['eve_time']           = $destroyedAtIso;                // event "happened" at destruction
+        }
+
+        // For 'transferred': who had it, who has it now, and when it changed
+        // hands. Subscribers need the moment itself: Mining Manager taxes the
+        // mining done at the refinery up to it.
+        //
+        // Every director of the old and the new owner gets a copy of the
+        // notification, each with its own notification_id, so the reference
+        // is the structure and the moment instead. Manager Core lets one
+        // event per reference through.
+        if ($isTransfer) {
+            $transferredAt = isset($notification->timestamp)
+                ? Carbon::parse($notification->timestamp)->utc()
+                : Carbon::now()->utc();
+            $oldOwnerId = !empty($data['oldOwnerCorpID']) ? (int) $data['oldOwnerCorpID'] : null;
+            $newOwnerId = !empty($data['newOwnerCorpID']) ? (int) $data['newOwnerCorpID'] : null;
+            $byCharacterId = !empty($data['charID']) ? (int) $data['charID'] : null;
+
+            $context['transferred_at']                = $transferredAt->toIso8601String();
+            $context['eve_time']                      = $context['transferred_at'];
+            $context['timer_ends_at']                 = null;
+            $context['old_owner_corporation_id']      = $oldOwnerId;
+            $context['old_owner_corporation_name']    = $oldOwnerId ? $this->resolveCorporationName($oldOwnerId) : null;
+            $context['new_owner_corporation_id']      = $newOwnerId;
+            $context['new_owner_corporation_name']    = $newOwnerId ? $this->resolveCorporationName($newOwnerId) : null;
+            $context['owner_corporation_name']        = $context['new_owner_corporation_name'];
+            $context['transferred_by_character_id']   = $byCharacterId;
+            $context['transferred_by_character_name'] = $byCharacterId ? IdResolver::characterName($byCharacterId) : null;
+            $context['source_reference']              = 'transfer:' . $structureId . ':' . $transferredAt->getTimestamp();
         }
 
         $payload = AlertEventEnvelope::build($alertFlavor, $context);

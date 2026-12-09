@@ -62,6 +62,13 @@ Follows a **newly deployed Upwell structure all the way to online** on the Struc
 - Nothing about this plugin's own pages changes either way, and nothing already published is rewritten. A timer picks the requirement up the next time it changes or crosses a reminder stage, so another plugin's board settles within a day rather than the moment you save.
 - Takes effect in SeAT Broadcast 2.0.2 and later. An older version, and any plugin not yet updated for this, carries on as it does today.
 
+### 🤝 Transfers reach other plugins (`structure.alert.transferred`)
+
+- With Manager Core installed, an **Ownership Transferred** notification now goes out on the event bus as `structure.alert.transferred`, with the old and new owner, the director who made the transfer and the moment it happened.
+- Every director of both corporations gets a copy of the notification, so the event is keyed on the structure and the moment, and one copy goes out per transfer.
+- Mining Manager uses it to close the extractions it would otherwise keep waiting on, and to tax the mining done at the refinery up to the transfer.
+- Manager Core 1.2.1 already delivers it. Its topic list names it from the next Manager Core release.
+
 ### 🐛 Fixes
 
 - **Anchoring Started always read "0m remaining".** The time left was worked out backwards, so anything still in the future came out negative and was clamped to zero. Unanchoring Started had the same fault.

@@ -34,7 +34,8 @@ use Illuminate\Support\Str;
  *   - eve_time            ?string  ISO 8601, when the event "happens"
  *                                  (fuel_expires for fuel_critical;
  *                                   state_timer_end for *_reinforced;
- *                                   destroyed_at for destroyed)
+ *                                   destroyed_at for destroyed;
+ *                                   transferred_at for transferred)
  *   - seconds_until       ?int     positive = in the future, negative = past
  *   - is_elapsed          ?bool    eve_time has already passed
  *   - notes               ?string
@@ -76,6 +77,8 @@ final class AlertEventEnvelope
         'anchoring_started'    => 'lifecycle',
         'sov_reinforced'       => 'tactical',
         'entosis_in_progress'  => 'tactical',
+        // A structure changing hands, ours to theirs or theirs to ours.
+        'transferred'          => 'lifecycle',
     ];
 
     /**
