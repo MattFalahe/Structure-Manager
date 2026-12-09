@@ -186,7 +186,13 @@ class TrackStructurePresence implements ShouldQueue
             }
 
             // Threshold reached — classify
-            if (isset($bulkVanishedCorpIds[(int) $tracking->last_known_corporation_id])) {
+            if ($this->wasTransferredOut($tracking)) {
+                $tracking->status = 'likely_transferred';
+                $tracking->detection_source = 'notification';
+                $tracking->resolved_at = $now;
+                $classified['likely_transferred']++;
+                Log::info("TrackStructurePresence: structure {$tracking->structure_id} has an ownership transfer on the board, classified as transferred");
+            } elseif (isset($bulkVanishedCorpIds[(int) $tracking->last_known_corporation_id])) {
                 $tracking->status = 'bulk_vanished';
                 $tracking->detection_source = 'grace_period';
                 $tracking->resolved_at = $now;
@@ -378,6 +384,31 @@ class TrackStructurePresence implements ShouldQueue
     }
 
     /**
+     * Did CCP tell us this structure changed hands? StructureEventHandler
+     * writes an ownership_transferred board row for every OwnershipTransferred
+     * notification, keyed on the structure, so a vanished structure with a
+     * recent one was handed over, not killed.
+     */
+    private function wasTransferredOut(StructureDisappearanceTracking $tracking): bool
+    {
+        $since = ($tracking->last_seen_at ?? Carbon::now())
+            ->copy()
+            ->subDays(StructureDisappearanceTracking::TRANSFER_LOOKBACK_DAYS);
+
+        try {
+            return DB::table('structure_manager_timers')
+                ->where('structure_id', $tracking->structure_id)
+                ->where('event_type', 'ownership_transferred')
+                ->where('eve_time', '>=', $since)
+                ->exists();
+        } catch (\Throwable $e) {
+            Log::warning("TrackStructurePresence: transfer lookup failed for {$tracking->structure_id}: " . $e->getMessage());
+
+            return false;
+        }
+    }
+
+    /**
      * Best-effort guess at what happened in the final timer based on the
      * last known state. Subscribers (MM extraction_lost) display this in
      * the embed footer — purely informational.
@@ -385,7 +416,6 @@ class TrackStructurePresence implements ShouldQueue
     private function inferFinalTimerResult(StructureDisappearanceTracking $tracking): string
     {
         return match ($tracking->last_known_state) {
-            'shield_vulnerable', 'shield_reinforce' => 'lost_in_shield_or_armor_timer',
             'armor_vulnerable',  'armor_reinforce'  => 'lost_in_armor_or_hull_timer',
             'hull_vulnerable',   'hull_reinforce'   => 'lost_in_hull_timer',
             default                                  => 'unknown',
