@@ -4,7 +4,7 @@
 @section('page_header', $structure->structure_name)
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* === Structure detail — page-specific chrome ===
        Generic card / button / fuel-status / metenox-indicator / fuel-card

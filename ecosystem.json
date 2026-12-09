@@ -1,6 +1,6 @@
 {
     "plugin": "structure-manager",
-    "manager_core": { "relation": "optional", "minimum": "1.1.0" },
+    "manager_core": { "relation": "optional", "minimum": "1.2.1" },
     "migration_identifier": "structure_manager",
     "publishes": [
         "structure.alert.shield_reinforced", "structure.alert.armor_reinforced", "structure.alert.hull_reinforced",

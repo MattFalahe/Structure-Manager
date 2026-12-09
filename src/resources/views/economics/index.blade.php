@@ -4,7 +4,7 @@
 @section('page_header', trans('structure-manager::menu.economics'))
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     .econ-totals { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.8rem; margin: 0.8rem 0 1.2rem 0; }
     .econ-totals .card { background: #1f242c; border: 1px solid #454d55; border-radius: 6px; padding: 1rem; }

@@ -8,6 +8,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use StructureManager\Models\StructureManagerSettings;
 use StructureManager\Models\Timer;
@@ -90,6 +91,12 @@ class PruneStructureBoardTimers implements ShouldQueue
         );
 
         $now = Carbon::now();
+
+        // ============================================================
+        // Stage 0: re-time reinforce rows from SeAT's structure data
+        // ============================================================
+        // Runs first, so stage 2 never ages out a row this corrects.
+        [$retimed, $restored] = $this->retimeReinforceRows($now);
 
         // ============================================================
         // Stage 1: FAST-DISMISS elapsed transient-event rows (no grace hours)
@@ -180,10 +187,107 @@ class PruneStructureBoardTimers implements ShouldQueue
         }
 
         Log::info(
-            "PruneStructureBoardTimers: fast-dismissed {$fastDismissed} elapsed transient-event timer(s) " .
+            "PruneStructureBoardTimers: re-timed {$retimed} reinforce timer(s) from SeAT's structure data " .
+            "({$restored} put back on the board), " .
+            "fast-dismissed {$fastDismissed} elapsed transient-event timer(s) " .
             "(under_attack / entosis_in_progress), " .
             "auto-dismissed {$autodismissed} other elapsed timer(s) (>{$autodismissHours}h past eve_time), " .
             "permanently deleted {$pruned} dismissed timer(s) (>{$retentionDays}d since dismissal)"
         );
+    }
+
+    /**
+     * Bring each structure's latest shield or armor reinforce row into line
+     * with corporation_structures.state_timer_end.
+     *
+     * A row written before SeAT refreshed the structure took the notification
+     * time, looked elapsed at once, and stage 2 dismissed it days before the
+     * fight. Once SeAT shows the structure in the matching reinforce state, its
+     * timer is the real one. A row whose time was at or before its own creation
+     * got the notification time, so if that dismissal was stage 2's doing and
+     * the fight is still ahead, the row goes back on the board. Its reminder
+     * latches are cleared either way, so the 24h, 6h and 1h reminders follow
+     * the new time.
+     *
+     * @return array{0:int,1:int} rows re-timed, rows put back on the board
+     */
+    private function retimeReinforceRows(Carbon $now): array
+    {
+        $stateFor = [
+            'reinforce_armor' => 'armor_reinforce',
+            'reinforce_hull'  => 'hull_reinforce',
+        ];
+
+        // Latest row per structure and event type: an older one belongs to an
+        // earlier reinforcement and keeps its time.
+        $latestIds = Timer::query()
+            ->whereIn('event_type', array_keys($stateFor))
+            ->whereNotNull('structure_id')
+            ->where('created_at', '>=', $now->copy()->subDays(14))
+            ->selectRaw('MAX(id) as id')
+            ->groupBy('structure_id', 'event_type')
+            ->pluck('id');
+
+        $retimed = 0;
+        $restored = 0;
+
+        foreach (Timer::whereIn('id', $latestIds)->get() as $timer) {
+            try {
+                $structure = DB::table('corporation_structures')
+                    ->where('structure_id', $timer->structure_id)
+                    ->first(['state', 'state_timer_end']);
+
+                if (!$structure
+                    || $structure->state !== $stateFor[$timer->event_type]
+                    || !$structure->state_timer_end
+                ) {
+                    continue;
+                }
+
+                // Within five minutes is the same timer read from CCP's
+                // rounded timeLeft. Moving it would clear the reminder latches
+                // and send reminders already sent a second time.
+                $timerEnd = Carbon::parse($structure->state_timer_end);
+                if ($timerEnd->lte($timer->created_at)
+                    || abs($timerEnd->getTimestamp() - $timer->eve_time->getTimestamp()) < 300
+                ) {
+                    continue;
+                }
+
+                // The dedup key includes eve_time; a row already holding this
+                // time is the right one.
+                $taken = Timer::where('source', $timer->source)
+                    ->where('event_type', $timer->event_type)
+                    ->where('structure_id', $timer->structure_id)
+                    ->where('eve_time', $timerEnd)
+                    ->where('id', '!=', $timer->id)
+                    ->exists();
+                if ($taken) {
+                    continue;
+                }
+
+                $tookNotificationTime = $timer->eve_time->lte($timer->created_at);
+
+                $timer->eve_time = $timerEnd;
+                $timer->emitted_upcoming_24h_at = null;
+                $timer->emitted_upcoming_6h_at = null;
+                $timer->emitted_upcoming_1h_at = null;
+                $timer->emitted_elapsed_at = null;
+
+                if ($timer->dismissed_at !== null && $tookNotificationTime && $timerEnd->gt($now)) {
+                    $timer->dismissed_at = null;
+                    $restored++;
+                }
+
+                $timer->save();
+                $retimed++;
+
+                Log::info("PruneStructureBoardTimers: timer {$timer->id} ({$timer->event_type}, structure {$timer->structure_id}) re-timed to {$timerEnd->toDateTimeString()} from SeAT's structure data");
+            } catch (\Throwable $e) {
+                Log::warning("PruneStructureBoardTimers: could not re-time timer {$timer->id}: " . $e->getMessage());
+            }
+        }
+
+        return [$retimed, $restored];
     }
 }

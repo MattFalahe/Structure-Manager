@@ -95,7 +95,9 @@ class ScheduleSeeder extends AbstractScheduleSeeder
             // Structure Event Notifications.
             // When Manager Core is installed, MC's fast-poll (every 2 min) and
             // sweep (every 10 min) handle discovery + dispatch (this command
-            // detects MC and becomes a no-op).
+            // detects MC and becomes a no-op). With no usable key holder in
+            // MC's pool, MC's poll job still dispatches what the sweep copied
+            // from SeAT, so alerts keep coming at SeAT's pace.
             // When Manager Core is NOT installed, this job reads from SeAT's
             // native character_notifications table and dispatches webhooks.
             //

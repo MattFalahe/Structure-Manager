@@ -4,7 +4,7 @@
 @section('page_header', 'Critical Fuel Alerts')
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* === Critical Alerts — page-specific chrome ===
        Generic card / button / fuel-status / metenox-indicator come from

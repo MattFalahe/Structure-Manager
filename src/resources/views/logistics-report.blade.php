@@ -4,7 +4,7 @@
 @section('page_header', 'Fuel Logistics Report')
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* === Logistics Report — page-specific chrome ===
        Generic card / button / table / fuel-status come from canonical

@@ -4,7 +4,7 @@
 @section('page_header', 'Structure Manager - Diagnostics')
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* === Diagnostic page — bespoke chrome ===
        The diagnostic chrome uses an underline-tab pattern (.diag-tab),

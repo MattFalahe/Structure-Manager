@@ -4,7 +4,7 @@
 @section('page_header', trans('structure-manager::common.structure_manager'))
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* === Upwell Structures listing — page-specific chrome ===
        Generic card / button / table / fuel-status / metenox-indicator /

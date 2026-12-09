@@ -3,7 +3,7 @@
 @section('title', 'Structure Board — Calendar Grid')
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* === Structure Board Grid — page-specific chrome ===
        The 6×7 calendar grid layout, day-cell states (outside-month,

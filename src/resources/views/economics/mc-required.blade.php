@@ -4,7 +4,7 @@
 @section('page_header', trans('structure-manager::menu.economics'))
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 @endpush
 
 @section('full')

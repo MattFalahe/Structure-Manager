@@ -1131,16 +1131,12 @@ class StructureEventHandler
      */
     private function resolveEveTimeForEvent($notification, string $eventType, array $data): Carbon
     {
-        // For reinforce progression, prefer the state_timer_end on the structure.
-        // Read entity ID via the centralized helper so skyhooks (skyhookID) work
-        // alongside Upwell (structureID).
-        $entityId = $this->readEntityId($data);
-        if (in_array($eventType, ['reinforce_armor', 'reinforce_hull'], true) && $entityId !== null) {
-            $timerEnd = DB::table('corporation_structures')
-                ->where('structure_id', $entityId)
-                ->value('state_timer_end');
-            if ($timerEnd) {
-                return Carbon::parse($timerEnd);
+        // Reinforce progression. Read entity ID via the centralized helper so
+        // skyhooks (skyhookID) work alongside Upwell (structureID).
+        if (in_array($eventType, ['reinforce_armor', 'reinforce_hull'], true)) {
+            $timerEnd = $this->resolveReinforceTimerEnd($notification, $data, $this->readEntityId($data));
+            if ($timerEnd !== null) {
+                return $timerEnd;
             }
         }
 
@@ -1183,6 +1179,44 @@ class StructureEventHandler
         }
 
         return Carbon::parse($notification->timestamp);
+    }
+
+    /**
+     * When the shield or armor timer a StructureLostShields / LostArmor
+     * notification announces ends.
+     *
+     * SeAT refreshes corporation_structures on its own schedule, so a
+     * notification fast-polled by Manager Core usually gets here first, and
+     * state_timer_end is then empty or still the previous timer. Only a value
+     * after the notification counts. Then CCP's own fields: `timestamp` is the
+     * timer end as a FILETIME, exact to the second, and `timeLeft` the time
+     * left from the notification, which EVE rounds to the minute.
+     */
+    private function resolveReinforceTimerEnd($notification, array $data, ?int $entityId): ?Carbon
+    {
+        $sent = Carbon::parse($notification->timestamp);
+
+        if ($entityId !== null) {
+            $stateTimerEnd = DB::table('corporation_structures')
+                ->where('structure_id', $entityId)
+                ->value('state_timer_end');
+            if ($stateTimerEnd && Carbon::parse($stateTimerEnd)->gt($sent)) {
+                return Carbon::parse($stateTimerEnd);
+            }
+        }
+
+        if (!empty($data['timestamp']) && is_numeric($data['timestamp'])) {
+            $unixSeconds = (int) (((int) $data['timestamp']) / 10_000_000) - 11_644_473_600;
+            if ($unixSeconds > $sent->getTimestamp()) {
+                return Carbon::createFromTimestamp($unixSeconds, 'UTC');
+            }
+        }
+
+        if (!empty($data['timeLeft']) && is_numeric($data['timeLeft']) && (int) $data['timeLeft'] > 0) {
+            return $sent->copy()->addSeconds((int) (((int) $data['timeLeft']) / 10_000_000));
+        }
+
+        return null;
     }
 
     /**
@@ -2351,6 +2385,12 @@ class StructureEventHandler
      */
     private function computeTimerEndsAt($notification, array $data, ?int $structureId): ?string
     {
+        // Shield and armor timers: the same reading as the board row and the
+        // embed, which ignores a state_timer_end SeAT hasn't refreshed yet.
+        if (in_array($notification->type, ['StructureLostShields', 'SkyhookLostShields', 'StructureLostArmor'], true)) {
+            return $this->resolveReinforceTimerEnd($notification, $data, $structureId)?->toIso8601String();
+        }
+
         // Path 1: structure row's state_timer_end (most authoritative)
         if ($structureId !== null) {
             try {
@@ -2505,73 +2545,43 @@ class StructureEventHandler
     }
 
     /**
-     * Build a "Reinforce Timer Ends" field for attack-style notifications.
+     * Build a "Reinforce Timer Ends" field for attack-style notifications,
+     * timed by resolveReinforceTimerEnd() so the embed, the event and the
+     * board row agree.
      *
-     * Resolution order:
-     *   1. corporation_structures.state_timer_end — most authoritative (refreshed
-     *      from ESI every poll cycle, accurate even minutes after the notification)
-     *   2. notification timestamp + timeLeft from CCP YAML — fallback when the
-     *      structure isn't in our local DB
-     *
-     * Returns null if neither path yields a timer (e.g. StructureUnderAttack
-     * which doesn't carry timeLeft and structure isn't reinforced yet).
+     * Returns null when no timer can be found, and for attack types with no
+     * forward-looking timer (under attack, destroyed).
      */
     private function resolveReinforceTimerField($notification, array $data): ?array
     {
-        // Skip for events that don't have a forward-looking reinforce timer
         if (in_array($notification->type, ['StructureUnderAttack', 'SkyhookUnderAttack', 'StructureDestroyed', 'SkyhookDestroyed'], true)) {
             return null;
         }
 
-        // Prefer the authoritative state_timer_end on the structure row
-        if (!empty($data['structureID'])) {
-            $stateTimerEnd = DB::table('corporation_structures')
-                ->where('structure_id', $data['structureID'])
-                ->value('state_timer_end');
-            if ($stateTimerEnd) {
-                $absolute  = Carbon::parse($stateTimerEnd);
-                $now       = Carbon::now();
-                $remaining = $absolute->isPast()
-                    ? 'expired ' . $absolute->diffForHumans()
-                    : $absolute->diffForHumans($now, [
-                        'parts' => 2,
-                        'short' => false,
-                        'syntax' => \Carbon\CarbonInterface::DIFF_RELATIVE_TO_NOW,
-                    ]);
-
-                $label = match ($notification->type) {
-                    'StructureLostShields', 'SkyhookLostShields' => 'Armor Reinforce Ends',
-                    'StructureLostArmor'                         => 'Hull Reinforce Ends',
-                    default                                       => 'Reinforce Timer Ends',
-                };
-
-                return [
-                    'name'   => "\u{23F1} {$label}",
-                    'value'  => $absolute->format('Y-m-d H:i') . " UTC\n*({$remaining})*",
-                    'inline' => true,
-                ];
-            }
+        $absolute = $this->resolveReinforceTimerEnd($notification, $data, $this->readEntityId($data));
+        if ($absolute === null) {
+            return null;
         }
 
-        // Fallback: notification timestamp + timeLeft from CCP YAML
-        if (!empty($data['timeLeft']) && is_numeric($data['timeLeft']) && (int) $data['timeLeft'] > 0) {
-            $base = Carbon::parse($notification->timestamp);
-            $fmt  = $this->formatCcpDuration((int) $data['timeLeft'], $base);
+        $remaining = $absolute->isPast()
+            ? 'expired ' . $absolute->diffForHumans()
+            : $absolute->diffForHumans(Carbon::now(), [
+                'parts' => 2,
+                'short' => false,
+                'syntax' => \Carbon\CarbonInterface::DIFF_RELATIVE_TO_NOW,
+            ]);
 
-            $label = match ($notification->type) {
-                'StructureLostShields', 'SkyhookLostShields' => 'Armor Reinforce Ends',
-                'StructureLostArmor'                         => 'Hull Reinforce Ends',
-                default                                       => 'Reinforce Timer Ends',
-            };
+        $label = match ($notification->type) {
+            'StructureLostShields', 'SkyhookLostShields' => 'Armor Reinforce Ends',
+            'StructureLostArmor'                         => 'Hull Reinforce Ends',
+            default                                       => 'Reinforce Timer Ends',
+        };
 
-            return [
-                'name'   => "\u{23F1} {$label}",
-                'value'  => $fmt['iso'] . "\n*({$fmt['remaining']})*",
-                'inline' => true,
-            ];
-        }
-
-        return null;
+        return [
+            'name'   => "\u{23F1} {$label}",
+            'value'  => $absolute->format('Y-m-d H:i') . " UTC\n*({$remaining})*",
+            'inline' => true,
+        ];
     }
 
     /**

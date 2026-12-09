@@ -4,7 +4,7 @@
 @section('page_header', 'Structure Board')
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* === Structure Board Timeline — page-specific chrome ===
        Generic card/button/alert styling now comes from canonical

@@ -20,7 +20,9 @@ class ProcessStructureNotificationsCommand extends Command
         // operator's chosen mode:
         //
         //   mode=auto    + MC absent   → sweep runs (the natural fallback)
-        //   mode=auto    + MC present  → no-op (MC's fast-poll + sweep do the work)
+        //   mode=auto    + MC present  → no-op (MC's fast-poll + sweep do the work;
+        //                                with an empty key pool MC still dispatches
+        //                                the sweep's rows, so this stays a no-op)
         //   mode=seat_native           → sweep runs (operator opted out of MC even with MC installed)
         //   mode=off                   → no-op (operator disabled detection entirely)
         //

@@ -4,7 +4,7 @@
 @section('page_header', trans('structure-manager::compliance.page_title'))
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* The page lives inside .structure-manager-wrapper (one of the theme's
        exempt roots), so the canonical structure-manager.css styles cards,

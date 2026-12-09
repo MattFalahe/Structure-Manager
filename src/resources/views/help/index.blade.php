@@ -4,7 +4,7 @@
 @section('page_header', trans('structure-manager::help.help_documentation'))
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 @endpush
 
 @section('full')
@@ -1594,37 +1594,53 @@ $(document).ready(function() {
 
         // Scroll to top of content
         $('.help-content').scrollTop(0);
-    });
 
-    // Load section from URL hash
-    if (window.location.hash) {
-        const hash = window.location.hash.substring(1);
-        $(`.help-nav .nav-link[data-section="${hash}"]`).click();
-    }
+        // Picking a section ends a search.
+        endHelpSearch();
+    });
 
     // FAQ Accordion
     $('.faq-question').on('click', function() {
         $(this).closest('.faq-item').toggleClass('open');
     });
 
-    // Search functionality
+    // Search every section, not only the open one: while a search runs,
+    // help-searching shows them all and only the matching blocks stay.
+    const searchable = '.help-card, .whats-new-box, .recent-changes-box';
+
+    function endHelpSearch() {
+        clearTimeout(searchTimeout);
+        $('#helpSearch').val('');
+        $('.help-content').removeClass('help-searching');
+        $(searchable).show();
+    }
+
     let searchTimeout;
     $('#helpSearch').on('input', function() {
         clearTimeout(searchTimeout);
         const query = $(this).val().toLowerCase();
 
         if (query.length < 2) {
-            $('.help-card').show();
+            $('.help-content').removeClass('help-searching');
+            $(searchable).show();
             return;
         }
 
         searchTimeout = setTimeout(() => {
-            $('.help-card').each(function() {
+            $('.help-content').addClass('help-searching');
+            $(searchable).each(function() {
                 const text = $(this).text().toLowerCase();
                 $(this).toggle(text.includes(query));
             });
         }, 300);
     });
+
+    // Load section from URL hash. After the search code, because a nav click
+    // ends any search and needs it declared.
+    if (window.location.hash) {
+        const hash = window.location.hash.substring(1);
+        $(`.help-nav .nav-link[data-section="${hash}"]`).click();
+    }
 });
 </script>
 @endpush

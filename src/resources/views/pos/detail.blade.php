@@ -4,7 +4,7 @@
 @section('page_header', $pos->starbase_name ?? 'Player Owned Starbase')
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* === POS detail — page-specific chrome ===
        Generic card / button / fuel-status / progress-bar come from the

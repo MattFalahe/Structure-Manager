@@ -4,7 +4,7 @@
 @section('page_header', 'Structure Manager Settings')
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* === Settings page layout (sidebar + content) === */
     .settings-wrapper {

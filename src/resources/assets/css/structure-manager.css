@@ -2416,6 +2416,11 @@ div.structure-manager-wrapper div.tab-pane {
     display: block;
 }
 
+/* While searching, every section is open, so a match anywhere shows. */
+.help-content.help-searching .help-section {
+    display: block;
+}
+
 .help-card {
     background: var(--sm-dark-card);
     border-radius: 10px;
@@ -2818,9 +2823,12 @@ div.structure-manager-wrapper div.tab-pane {
     vertical-align: middle;
 }
 
-/* "What's new in this version" green callout */
+/* "What's new in this version" green callout. It sits on the page itself,
+   not inside a dark card, so the tint is opaque: a see-through one turns
+   pale on a light SeAT theme and the light text on it can hardly be read.
+   These are the colours the old tint gave over a dark card. */
 .whats-new-box {
-    background: linear-gradient(135deg, rgba(40, 167, 69, 0.15) 0%, rgba(32, 201, 151, 0.1) 100%);
+    background: linear-gradient(135deg, #2c4848 0%, #2c4650 100%);
     border-left: 4px solid var(--sm-success);
     border-radius: 8px;
     padding: 15px 20px;
@@ -2839,9 +2847,10 @@ div.structure-manager-wrapper div.tab-pane {
 }
 
 /* Recent changes. Deliberately the plugin indigo rather than the green of
-   What's New: the two boxes do different jobs and should not read as one. */
+   What's New: the two boxes do different jobs and should not read as one.
+   Opaque for the same reason as What's New. */
 .recent-changes-box {
-    background: linear-gradient(135deg, rgba(102, 126, 234, 0.15) 0%, rgba(118, 75, 162, 0.1) 100%);
+    background: linear-gradient(135deg, #36425f 0%, #343951 100%);
     border-left: 4px solid #667eea;
     border-radius: 8px;
     padding: 15px 20px;

@@ -4,7 +4,7 @@
 @section('page_header', trans('structure-manager::doctrines.title'))
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=18">
 <style>
     /* Inside .structure-manager-wrapper (theme-exempt) so the canonical sheet
        styles cards/buttons; only the page-specific helpers live here. */
