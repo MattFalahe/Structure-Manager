@@ -4,7 +4,7 @@
 @section('page_header', $structure->structure_name)
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=21">
 <style>
     /* === Structure detail — page-specific chrome ===
        Generic card / button / fuel-status / metenox-indicator / fuel-card
@@ -311,13 +311,24 @@
                             @php
                                 $fuelExpires = \Carbon\Carbon::parse($structure->fuel_expires);
                                 $now = now();
-                                $totalHours = $fuelExpires->diffInHours($now, true);
+                                $isDry = ! $fuelExpires->isFuture();
+                                // The absolute diff is time since running out once the expiry
+                                // has passed, so it only means time left while it is ahead.
+                                $diffHours = (int) $fuelExpires->diffInHours($now, true);
+                                $totalHours = $isDry ? 0 : $diffHours;
                                 $days = floor($totalHours / 24);
                                 $hours = $totalHours % 24;
                                 $colorClass = $totalHours < $T::upwellFuelCriticalHours() ? 'text-danger-bright' : ($totalHours < $T::upwellFuelWarningHours() ? 'text-warning-bright' : 'text-success-bright');
+                                if (! $isDry) {
+                                    $fuelLeftLabel = $days . 'd ' . $hours . 'h remaining';
+                                } elseif ($diffHours < 1) {
+                                    $fuelLeftLabel = 'Out of fuel for under an hour';
+                                } else {
+                                    $fuelLeftLabel = 'Out of fuel for ' . floor($diffHours / 24) . 'd ' . ($diffHours % 24) . 'h';
+                                }
                             @endphp
                             <strong class="{{ $colorClass }}">
-                                <i class="fas fa-clock"></i> {{ $days }}d {{ $hours }}h remaining
+                                <i class="fas {{ $isDry ? 'fa-gas-pump' : 'fa-clock' }}"></i> {{ $fuelLeftLabel }}
                             </strong>
                             @if($structure->structure_type == 'Metenox Moon Drill')
                                 <br><small class="text-warning-bright"><i class="fas fa-exclamation-triangle"></i> Fuel blocks only - check gas below!</small>
@@ -686,7 +697,7 @@
                 <h5><i class="fas fa-chart-line"></i> Fuel Projections</h5>
                 @if($structure->fuel_expires && ($consumption['daily'] ?? 0) > 0)
                     @php
-                        $daysRemaining = \Carbon\Carbon::parse($structure->fuel_expires)->diffInDays(now(), true);
+                        $daysRemaining = \StructureManager\Helpers\FuelCalculator::daysLeft($structure->fuel_expires);
                         $blocksRemaining = $daysRemaining * ($consumption['daily'] ?? 0);
                         $volumeM3 = $blocksRemaining * 5; // Each fuel block is 5 m³
                     @endphp
@@ -702,11 +713,11 @@
                         </div>
                         <div class="col-md-4">
                             <dl class="row">
-                                <dt class="col-sm-6">Runs Out:</dt>
+                                <dt class="col-sm-6">{{ $isDry ? 'Ran Out:' : 'Runs Out:' }}</dt>
                                 <dd class="col-sm-6">{{ \Carbon\Carbon::parse($structure->fuel_expires)->format('Y-m-d H:i') }}</dd>
 
                                 <dt class="col-sm-6">Days Left:</dt>
-                                <dd class="col-sm-6 {{ $colorClass }}">{{ $days }}d {{ $hours }}h</dd>
+                                <dd class="col-sm-6 {{ $colorClass }}">{{ $isDry ? 'Out of fuel' : $days . 'd ' . $hours . 'h' }}</dd>
                             </dl>
                         </div>
                         <div class="col-md-4">
@@ -1030,7 +1041,7 @@ $(document).ready(function() {
 
     // Calculate current consumption line
     let currentRate = {{ $consumption['daily'] ?? 0 }};
-    let currentDaysRemaining = {{ $structure->fuel_expires ? \Carbon\Carbon::parse($structure->fuel_expires)->diffInDays(now(), true) : 0 }};
+    let currentDaysRemaining = {{ \StructureManager\Helpers\FuelCalculator::daysLeft($structure->fuel_expires) }};
 
     // Fix chart height to prevent infinite growth
     const canvas = document.getElementById('fuelHistoryChart');

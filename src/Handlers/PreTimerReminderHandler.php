@@ -177,7 +177,7 @@ class PreTimerReminderHandler
             \StructureManager\Services\WebhookDeliveryService::sendByUrl(
                 $binding['webhook_url'],
                 $finalPayload,
-                'events.pre_timer_' . $window,
+                'events.' . $categoryKey,
                 "Pre-timer reminder ({$window}): {$eventType} — timer #" . ($payload['timer_id'] ?? 0)
             );
         }
@@ -215,7 +215,7 @@ class PreTimerReminderHandler
 
         $eventType   = (string) ($payload['event_type'] ?? '');
         $eventLabel  = $this->eventTypeLabel($eventType);
-        $structName  = $payload['structure_name'] ?? 'Unknown Structure';
+        $structName  = $payload['structure_name'] ?? null;
         $systemName  = $payload['system_name'] ?? 'Unknown System';
         $ownerName   = $payload['owner_corporation_name'] ?? null;
         $attackerName = $payload['attacker_corporation_name'] ?? null;
@@ -274,6 +274,15 @@ class PreTimerReminderHandler
                     $structureTypeName = $posMeta['name'];
                 }
             }
+        }
+
+        // A sov hub, and anything else SeAT has no universe_structures row
+        // for, carries no name, so the title says what it is and where.
+        if ($structName === null || trim((string) $structName) === '') {
+            $where = !empty($payload['system_name']) ? ' in ' . $payload['system_name'] : '';
+            $structName = $structureTypeName
+                ? $structureTypeName . $where
+                : ($where !== '' ? 'Structure' . $where : 'Unknown Structure');
         }
 
         $fields = [];

@@ -57,6 +57,23 @@ class TrackFuelConsumption implements ShouldQueue
     const METENOX_TYPE_ID = TypeIdRegistry::METENOX;
 
     /**
+     * Minutes since a structure's last snapshot before the next one is taken.
+     * The job runs hourly, but it can reach a structure a second earlier than
+     * it did the hour before. Asking for a full hour then skipped that hour,
+     * and the next snapshot landed two hours after the last. Every rate worked
+     * out from snapshots uses the real minutes between them, so taking one a
+     * few minutes short of the hour changes no figure.
+     */
+    private const SNAPSHOT_GAP_MINUTES = 55;
+
+    /**
+     * How long a fuel bay that fuel_expires cannot vouch for must read 0
+     * before the snapshot records it. Rows a SeAT asset refresh race loses
+     * come back on the corporation's next refresh, within the hour.
+     */
+    private const UNVOUCHED_ZERO_HOLD_MINUTES = 90;
+
+    /**
      * The schedule row's allow_overlap=false only guards the console command,
      * which dispatches this job and returns immediately. Without this
      * middleware a slow run just accumulates concurrent jobs on the same
@@ -147,9 +164,13 @@ class TrackFuelConsumption implements ShouldQueue
         // Note: corps with NO owned structures still need their external
         // reserves tracked — we union them in from corporation_assets
         // directly so they don't get missed.
-        try {
-            $corpIds = $structures->pluck('corporation_id')->unique();
+        //
+        // Both lists are set before the try so the depletion pass below
+        // still covers the structure owners if the extra-corps query fails.
+        $corpIds = $structures->pluck('corporation_id')->unique();
+        $extraCorps = collect();
 
+        try {
             // Also include any corp that has CorpSAG fuel ANYWHERE but
             // wasn't already in the structure list (e.g. lost all
             // structures but still has fuel staged in NPC stations).
@@ -222,17 +243,35 @@ class TrackFuelConsumption implements ShouldQueue
             ->where('type_id', self::MAGMATIC_GAS_TYPE_ID)
             ->sum('quantity');
 
-        // Race guard: SeAT's corporation_assets refresh is non-atomic
-        // (DELETE-then-INSERT, per-corp). An hourly snapshot landing inside
-        // that window can read 0 for one fuel type while the other reads
-        // correctly. A real depletion burns fuel + gas proportionally, so
-        // an asymmetric 0 is almost certainly the race rather than the
-        // bay being out. Skip this snapshot — the next hour's poll will
-        // catch the assets table whole. Without this guard, the race
-        // writes a bogus row that breaks the structure detail page's
-        // consumption chart and flips the limiting_factor display.
-        // Same heuristic as the notification path (see
-        // NotifyUpwellLowFuel::getStructureFuelData).
+        // SeAT refreshes a corporation's assets by restamping every row it
+        // receives and then deleting the rows it did not restamp. It runs that
+        // refresh once for every Director token it holds, and the runs can
+        // overlap: the later one then deletes rows the earlier one has just
+        // written again, and they stay missing until a later refresh puts them
+        // back. A fuel bay missing from the table reads as an empty one.
+        //
+        // fuel_expires comes from SeAT's structures job, in a table that
+        // refresh never touches. Fuel blocks at 0 while it is still more than
+        // 12 hours out means the rows are missing, not burned, and that holds
+        // when gas reads 0 as well, a case the check below lets through. A bay
+        // that really empties takes fuel_expires down with it on SeAT's next
+        // structure refresh, so the reading is only held back until then.
+        $hoursToExpiry = FuelCalculator::hoursLeft($structure->fuel_expires);
+        if ($fuelBlocks == 0 && $hoursToExpiry > 12) {
+            Log::warning(sprintf(
+                'TrackFuelConsumption: suspected corp-assets refresh race on Metenox %d '
+                . '(fuel bay reads 0 but cs.fuel_expires says %.1fh remaining), skipping snapshot',
+                $structure->structure_id,
+                $hoursToExpiry
+            ));
+            return ['tracked' => false, 'method' => null];
+        }
+
+        // Gas has no second source to check against. Fuel and gas burn
+        // together, so one of them at 0 while the other still has more than
+        // a week left is a missing reading too, not a depletion. A bogus row
+        // breaks the consumption chart on the structure page and flips the
+        // limiting factor. Same check as NotifyUpwellLowFuel::getStructureFuelData.
         $fuelDaysCheck = $fuelBlocks > 0 ? $fuelBlocks / (5 * 24) : 0;
         $gasDaysCheck  = $magmaticGas > 0 ? $magmaticGas / (200 * 24) : 0;
         if (
@@ -255,7 +294,12 @@ class TrackFuelConsumption implements ShouldQueue
         $lastRecord = StructureFuelHistory::where('structure_id', $structure->structure_id)
             ->orderBy('created_at', 'desc')
             ->first();
-        
+
+        if ($this->holdUnvouchedZero($structure, $lastRecord, (int) $fuelBlocks)
+            || $this->isUnchangedWhileDry($structure, $lastRecord, (int) $fuelBlocks, (int) $magmaticGas)) {
+            return ['tracked' => false, 'method' => null];
+        }
+
         $shouldCreateRecord = false;
         $trackingMethod = 'metenox_fuel_bay';
         
@@ -263,7 +307,7 @@ class TrackFuelConsumption implements ShouldQueue
         if (!$lastRecord) {
             $shouldCreateRecord = true;
             Log::info("Metenox {$structure->structure_id}: First snapshot");
-        } elseif ($lastRecord->created_at->diffInHours(now(), true) >= 1) {
+        } elseif ($lastRecord->created_at->diffInMinutes(now(), true) >= self::SNAPSHOT_GAP_MINUTES) {
             $shouldCreateRecord = true;
         }
         
@@ -341,28 +385,29 @@ class TrackFuelConsumption implements ShouldQueue
         $fuelBayData = $this->getFuelBayQuantity($structure->structure_id);
 
         // METHOD 2: Calculate from days_remaining (FALLBACK)
-        $currentDaysRemaining = Carbon::parse($structure->fuel_expires)->diffInDays(now(), true);
+        $hoursToExpiry = FuelCalculator::hoursLeft($structure->fuel_expires);
+        $currentDaysRemaining = FuelCalculator::daysLeft($structure->fuel_expires);
 
         // Race guard: if the bay reads 0 but cs.fuel_expires says the
-        // structure still has fuel for many hours, SeAT's corporation_assets
-        // refresh is mid-DELETE-INSERT for this corp. Skip the snapshot —
-        // taking it would poison the consumption chart (false "consumption
-        // anomaly" or "unexplained_delta" via the v2.0.0 event classifier)
-        // and downstream queries that join against the snapshot. The next
-        // hourly poll catches the table whole. cs.fuel_expires lags real
-        // depletion by at most the ESI structure-info refresh cadence
-        // (15-20 min), so a >12h threshold is conservative against false
-        // skips of genuine depletions (where cs.fuel_expires would be
-        // near 0 anyway).
+        // structure still has fuel for many hours, the bay's rows are missing
+        // from corporation_assets after overlapping SeAT asset refreshes (see
+        // trackMetenoxFuel). Skip the snapshot. Taking it would poison the
+        // consumption chart (false "consumption anomaly" or
+        // "unexplained_delta" via the v2.0.0 event classifier) and downstream
+        // queries that join against the snapshot. cs.fuel_expires catches up
+        // with a real depletion on SeAT's next structure refresh, so a >12h
+        // threshold is conservative against skipping a genuine one. Once the
+        // expiry is past it vouches for nothing, and holdUnvouchedZero()
+        // decides instead.
         if (
             $fuelBayData['available'] === false
-            && $currentDaysRemaining > 0.5
+            && $hoursToExpiry > 12
         ) {
             Log::warning(sprintf(
                 'TrackFuelConsumption: suspected corp-assets refresh race on Upwell %d '
-                . '(bay reads 0 but cs.fuel_expires says %.2fd remaining), skipping snapshot',
+                . '(bay reads 0 but cs.fuel_expires says %.1fh remaining), skipping snapshot',
                 $structure->structure_id,
-                $currentDaysRemaining
+                $hoursToExpiry
             ));
             return ['tracked' => false, 'method' => null];
         }
@@ -371,6 +416,11 @@ class TrackFuelConsumption implements ShouldQueue
         $lastRecord = StructureFuelHistory::where('structure_id', $structure->structure_id)
             ->orderBy('created_at', 'desc')
             ->first();
+
+        if ($this->holdUnvouchedZero($structure, $lastRecord, (int) $fuelBayData['quantity'])
+            || $this->isUnchangedWhileDry($structure, $lastRecord, (int) $fuelBayData['quantity'])) {
+            return ['tracked' => false, 'method' => null];
+        }
 
         $shouldCreateRecord = false;
         $fuelBlocksUsed = null;
@@ -382,7 +432,7 @@ class TrackFuelConsumption implements ShouldQueue
             $shouldCreateRecord = true;
             $trackingMethod = $fuelBayData['available'] ? 'fuel_bay' : 'days_remaining';
             Log::info("Structure {$structure->structure_id}: First snapshot (method: {$trackingMethod})");
-        } elseif ($lastRecord->created_at->diffInHours(now(), true) >= 1) {
+        } elseif ($lastRecord->created_at->diffInMinutes(now(), true) >= self::SNAPSHOT_GAP_MINUTES) {
             $shouldCreateRecord = true;
         }
 
@@ -390,8 +440,7 @@ class TrackFuelConsumption implements ShouldQueue
         if ($lastRecord && $shouldCreateRecord) {
             // v2.0.2 — minute-precision elapsed time. diffInHours floors
             // to whole hours, which mis-attributes ~2-hour cron gaps as
-            // 1 hour and inflates the implied burn rate. See the Tier 1.5
-            // forensics memory section for the production audit that
+            // 1 hour and inflates the implied burn rate. A production audit
             // confirmed this as the dominant false-positive cause.
             $realHoursPassed = $lastRecord->created_at->diffInMinutes(now(), true) / 60.0;
 
@@ -516,7 +565,6 @@ class TrackFuelConsumption implements ShouldQueue
                 // no fuel actually left the structure. Switching to
                 // diffInMinutes / 60.0 gives minute-granular floats with no
                 // other behaviour change. The production audit on 2026-05-30
-                // (Tier 1.5 in project_structure_manager_fuel_forensics.md)
                 // confirmed this as the dominant cause of the false
                 // theft-detection rows.
                 $hoursElapsed = $lastRecord
@@ -603,9 +651,16 @@ class TrackFuelConsumption implements ShouldQueue
         // Gas reserves are stored in regular structures (Astrahus, Fortizar, etc.)
         // because Metenox structures don't have corp hangars!
         $fuelTypes[] = self::MAGMATIC_GAS_TYPE_ID;
-        
+
+        // Only the owner's own hangars. Another corporation renting an office
+        // here is tracked as that corporation's external reserve, and the
+        // depletion pass checks each corporation's rows against its own
+        // assets, so counting a tenant's fuel here wrote it in and took it
+        // out again on alternate hours.
+
         // METHOD 1: Direct - Fuel in structure's CorpSAG
         $directReserves = DB::table('corporation_assets')
+            ->where('corporation_id', $corporationId)
             ->where('location_id', $structureId)
             ->where('location_flag', 'LIKE', 'CorpSAG%')
             ->whereIn('type_id', $fuelTypes)  
@@ -615,6 +670,7 @@ class TrackFuelConsumption implements ShouldQueue
         $nestedReserves = DB::table('corporation_assets as fuel')
             ->join('corporation_assets as office', 'fuel.location_id', '=', 'office.item_id')
             ->join('invTypes as office_type', 'office.type_id', '=', 'office_type.typeID')
+            ->where('fuel.corporation_id', $corporationId)
             ->where('office.location_id', $structureId)
             ->where('office_type.typeName', 'Office')
             ->where('fuel.location_flag', 'LIKE', 'CorpSAG%')
@@ -683,6 +739,7 @@ class TrackFuelConsumption implements ShouldQueue
         foreach ($reserves as $reserve) {
             // Get last reserve record
             $lastReserve = StructureFuelReserves::where('structure_id', $structureId)
+                ->where('corporation_id', $corporationId)
                 ->where('fuel_type_id', $reserve->type_id)
                 ->where('location_flag', $reserve->location_flag)
                 ->orderBy('created_at', 'desc')
@@ -889,8 +946,12 @@ class TrackFuelConsumption implements ShouldQueue
         foreach ($allRows as $row) {
             $actualLocationId = (int) $row->actual_location_id;
 
-            // Dedup by (structure_id=actual_location_id, fuel_type, location_flag)
+            // Dedup by (structure_id=actual_location_id, fuel_type,
+            // location_flag) for this corporation. The owner of the structure
+            // has rows for the same tuple, and comparing against those hid
+            // this corporation's fuel behind the owner's reading.
             $lastReserve = StructureFuelReserves::where('structure_id', $actualLocationId)
+                ->where('corporation_id', $corporationId)
                 ->where('fuel_type_id', $row->type_id)
                 ->where('location_flag', $row->location_flag)
                 ->orderBy('created_at', 'desc')
@@ -1029,10 +1090,10 @@ class TrackFuelConsumption implements ShouldQueue
      */
     /**
      * Number of consecutive polls a tuple must be ABSENT before we
-     * record a depletion-reconciliation row. SeAT's hourly corporation-
-     * assets update job is non-atomic (DELETE-then-INSERT pattern, no
-     * transaction), so a single poll that observes "fuel missing" can
-     * be a race with that refresh rather than a real move. Requiring
+     * record a depletion-reconciliation row. Overlapping SeAT asset
+     * refreshes can leave rows missing from corporation_assets until a
+     * later refresh restores them (see trackMetenoxFuel), so a single poll
+     * that observes "fuel missing" is not proof of a real move. Requiring
      * two consecutive observations of absence collapses the false-
      * positive rate from "every hour" to "essentially never".
      */
@@ -1167,6 +1228,103 @@ class TrackFuelConsumption implements ShouldQueue
         }
 
         return $depleted;
+    }
+
+    /**
+     * Whether a structure past its fuel expiry still reads exactly what its
+     * last snapshot holds. One snapshot records it running dry, and the next
+     * waits until the bay or the expiry moves. SeAT keeps a past expiry until
+     * it next refreshes the structure, and for good once it stops refreshing
+     * the corporation, as it does when the corporation loses its Director
+     * token: without this, such a structure would add an identical row every
+     * hour.
+     */
+    private function isUnchangedWhileDry($structure, $lastRecord, int $fuelBlocks, ?int $magmaticGas = null): bool
+    {
+        if (! $this->sharesPastExpiry($structure, $lastRecord)) {
+            return false;
+        }
+
+        if ($this->snapshotBayBlocks($lastRecord) !== $fuelBlocks) {
+            return false;
+        }
+
+        return $magmaticGas === null
+            || ($lastRecord->magmatic_gas_quantity !== null && (int) $lastRecord->magmatic_gas_quantity === $magmaticGas);
+    }
+
+    /**
+     * Whether to hold back an empty bay that fuel_expires cannot vouch for.
+     * The race guards trust a future expiry to tell rows lost in a SeAT asset
+     * refresh race from a bay that really emptied. Once the expiry is past
+     * and a snapshot taken after it still found fuel, the expiry says nothing
+     * about the bay any more, while the corporation's assets go on refreshing
+     * and can race. A 0 then is held until it has lasted
+     * UNVOUCHED_ZERO_HOLD_MINUTES: a lost bay is back by then, and one that
+     * really emptied is recorded late, never dropped. A bay that last held
+     * fuel before the expiry is the structure running dry as predicted, and
+     * is recorded at once. Runs ahead of isUnchangedWhileDry(), so a bay that
+     * comes back always clears the clock.
+     */
+    private function holdUnvouchedZero($structure, $lastRecord, int $fuelBlocks): bool
+    {
+        $key = 'sm:unvouched_bay_zero_since:' . $structure->structure_id;
+
+        if ($fuelBlocks > 0
+            || ! $this->sharesPastExpiry($structure, $lastRecord)
+            || ! $lastRecord->created_at->greaterThan(Carbon::parse($structure->fuel_expires))
+            || ($this->snapshotBayBlocks($lastRecord) ?? 0) <= 0) {
+            Cache::forget($key);
+
+            return false;
+        }
+
+        $zeroSince = (int) Cache::get($key, 0) ?: Carbon::now()->getTimestamp();
+        $minutesAtZero = (Carbon::now()->getTimestamp() - $zeroSince) / 60;
+
+        // The clock is left running once the hold is over: it clears when the
+        // snapshot holding the 0 is written, or when the bay reads fuel again.
+        if ($minutesAtZero >= self::UNVOUCHED_ZERO_HOLD_MINUTES) {
+            return false;
+        }
+
+        Cache::put($key, $zeroSince, Carbon::now()->addHours(6));
+        Log::warning(sprintf(
+            'TrackFuelConsumption: fuel bay of %d reads 0 after holding %d blocks, and cs.fuel_expires is past, '
+            . 'so it cannot tell a refresh race from an empty bay; holding the snapshot (0 for %d of %d minutes)',
+            $structure->structure_id,
+            (int) $this->snapshotBayBlocks($lastRecord),
+            (int) $minutesAtZero,
+            self::UNVOUCHED_ZERO_HOLD_MINUTES
+        ));
+
+        return true;
+    }
+
+    /**
+     * Whether the last snapshot carries the same fuel_expires as the
+     * structure, and that expiry is already past.
+     */
+    private function sharesPastExpiry($structure, $lastRecord): bool
+    {
+        return $lastRecord
+            && ! empty($lastRecord->fuel_expires)
+            && FuelCalculator::hoursLeft($structure->fuel_expires) <= 0
+            && Carbon::parse($lastRecord->fuel_expires)->equalTo(Carbon::parse($structure->fuel_expires));
+    }
+
+    /**
+     * Fuel blocks a snapshot found in the bay, or null when it did not record
+     * them. Metadata still encoded twice is read through as well.
+     */
+    private function snapshotBayBlocks($record): ?int
+    {
+        $meta = $record->metadata;
+        if (is_string($meta)) {
+            $meta = json_decode($meta, true);
+        }
+
+        return is_array($meta) && isset($meta['fuel_blocks']) ? (int) $meta['fuel_blocks'] : null;
     }
 
     /**

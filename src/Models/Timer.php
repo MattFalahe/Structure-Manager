@@ -4,7 +4,9 @@ namespace StructureManager\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
+use StructureManager\Services\SensitiveTimerPolicy;
 
 /**
  * A Structure Board timer row.
@@ -12,9 +14,10 @@ use Carbon\Carbon;
  * See migration 000023 for schema details + visibility model explanation.
  *
  * Category groups (derived from event_type, used by client-side filter):
- *   - 'fuel'      — fuel_warning, fuel_critical, fuel_final
+ *   - 'fuel'      — fuel_warning, fuel_critical, fuel_final, reagents_low
  *   - 'tactical'  — reinforce_*, hostile_op, defense_op
- *   - 'lifecycle' — anchor_*, unanchor_*, ownership_transferred
+ *   - 'lifecycle' — anchor_*, anchoring, core_awaiting, onlining,
+ *                   unanchor_*, ownership_transferred
  *   - 'sov'       — sov_reinforced (node decloak countdown),
  *                   command_node_spawned (campaign event begins),
  *                   entosis_in_progress (live entosis attack now)
@@ -70,6 +73,7 @@ class Timer extends Model
         'fuel_warning'         => 'fuel',
         'fuel_critical'        => 'fuel',
         'fuel_final'           => 'fuel',
+        'reagents_low'         => 'fuel',
         // tactical (attacks + manual ops)
         'under_attack'         => 'tactical',
         'reinforce_shield'     => 'tactical',
@@ -80,6 +84,9 @@ class Timer extends Model
         'defense_op'           => 'tactical',
         // lifecycle (anchoring / ownership changes)
         'anchor_start'         => 'lifecycle',
+        'anchoring'            => 'lifecycle',
+        'core_awaiting'        => 'lifecycle',
+        'onlining'             => 'lifecycle',
         'anchor_complete'      => 'lifecycle',
         'unanchor_start'       => 'lifecycle',
         'unanchor_complete'    => 'lifecycle',
@@ -91,6 +98,21 @@ class Timer extends Model
     ];
 
     public const ALL_GROUPS = ['fuel', 'tactical', 'lifecycle', 'sov'];
+
+
+    /**
+     * Event types that describe a state the structure is sitting in rather
+     * than a deadline. eve_time is when the state began and nothing in EVE
+     * ends it on a clock, so these rows stay on the board until the state
+     * resolves instead of ageing out like an elapsed timer.
+     */
+    public const OPEN_ENDED_TYPES = ['core_awaiting', 'reagents_low'];
+
+    /** How the board words the time each open-ended state has lasted. */
+    private const OPEN_ENDED_VERBS = [
+        'core_awaiting' => 'waiting',
+        'reagents_low'  => 'low for',
+    ];
 
     /**
      * Human-readable badge labels per event_type. The board blade reads this
@@ -107,6 +129,7 @@ class Timer extends Model
         'fuel_warning'          => 'Fuel Warning',
         'fuel_critical'         => 'Fuel Critical',
         'fuel_final'            => 'Fuel Final',
+        'reagents_low'          => 'Cyno Reagents Low',
         // tactical (attack progression + destruction + manual ops)
         //
         // under_attack: CCP's StructureUnderAttack notification — a structure
@@ -125,6 +148,9 @@ class Timer extends Model
         'defense_op'            => 'Defense Op',
         // lifecycle (anchoring + ownership changes)
         'anchor_start'          => 'Anchoring Started',
+        'anchoring'             => 'Anchoring',
+        'core_awaiting'         => 'Awaiting Quantum Core',
+        'onlining'              => 'Onlining',
         'anchor_complete'       => 'Anchoring Complete',
         'unanchor_start'        => 'Unanchoring Started',
         'unanchor_complete'     => 'Unanchoring Complete',
@@ -244,7 +270,7 @@ class Timer extends Model
         $corpIds  = $this->resolveUserCorpIds($user);
         $roleIds  = $user->roles->pluck('id')->all();
 
-        return $query->where(function ($q) use ($corpIds) {
+        $query->where(function ($q) use ($corpIds) {
                 $q->whereNull('corporation_id');
                 if (!empty($corpIds)) {
                     $q->orWhereIn('corporation_id', $corpIds);
@@ -256,6 +282,25 @@ class Timer extends Model
                     $q->orWhereIn('role_id', $roleIds);
                 }
             });
+
+        // Opsec-sensitive events, which this corporation chooses for itself.
+        // Hidden unless the viewer holds 'command-board.view-sensitive', or
+        // the row carries a role gate, in which case the role filter above
+        // has already held them to that role. While nobody has chosen, the
+        // list is empty and nothing is hidden, which is how an install
+        // upgrading from an earlier release keeps behaving as it did.
+        $sensitive = app(SensitiveTimerPolicy::class)->types();
+
+        if ($sensitive !== []
+            && !$user->can('structure-manager.command-board.view-sensitive')
+            && !$user->can('structure-manager.command-board.admin')) {
+            $query->where(function ($q) use ($sensitive) {
+                $q->whereNotIn('event_type', $sensitive)
+                  ->orWhereNotNull('role_id');
+            });
+        }
+
+        return $query;
     }
 
     /**
@@ -270,12 +315,18 @@ class Timer extends Model
      * Timers within a given look-ahead window. Also includes recently-elapsed
      * timers (within 2 hours of now) so they remain on the board briefly for
      * post-event reference (matches raikia's "Current" cutoff).
+     *
+     * Open-ended rows are kept regardless of eve_time: a structure that has
+     * been waiting for its core for three hours still needs someone to act.
      */
     public function scopeWithinWindow($query, int $daysAhead = 7)
     {
         $start = Carbon::now()->subHours(2);
         $end   = Carbon::now()->addDays($daysAhead);
-        return $query->whereBetween('eve_time', [$start, $end]);
+        return $query->where(function ($q) use ($start, $end) {
+            $q->whereBetween('eve_time', [$start, $end])
+              ->orWhereIn('event_type', self::OPEN_ENDED_TYPES);
+        });
     }
 
     /**
@@ -347,6 +398,23 @@ class Timer extends Model
     public function getIsElapsedAttribute(): bool
     {
         return $this->eve_time !== null && $this->eve_time->isPast();
+    }
+
+    /**
+     * Does this row describe an ongoing state rather than a deadline?
+     */
+    public function getIsOpenEndedAttribute(): bool
+    {
+        return in_array($this->event_type, self::OPEN_ENDED_TYPES, true);
+    }
+
+    /**
+     * How the board words the time an open-ended row has lasted, or null for
+     * a row with a deadline.
+     */
+    public function getOpenEndedVerbAttribute(): ?string
+    {
+        return self::OPEN_ENDED_VERBS[$this->event_type] ?? null;
     }
 
     /**
@@ -476,6 +544,40 @@ class Timer extends Model
      * @return self
      */
     public static function upsertAuto(array $attrs): self
+    {
+        // Several jobs write the board in the same minute. When two of them
+        // deadlock, MariaDB rolls one back and asks for a retry; this retries
+        // instead of failing whichever job happened to lose.
+        return DB::transaction(fn () => self::upsertAutoOnce($attrs), 3);
+    }
+
+    /**
+     * Dismiss whatever active rows carry this source_reference.
+     *
+     * Reads first and saves each row rather than issuing a bulk UPDATE.
+     * source_reference is not indexed, so a bulk UPDATE has to lock every
+     * active row it scans, and the fuel jobs ran one for each healthy
+     * structure on every poll, which deadlocked against other jobs writing
+     * the board. Saving each model also lets TimerObserver tell subscribers
+     * the timer has gone, which a bulk UPDATE skips.
+     *
+     * @return int Rows dismissed
+     */
+    public static function dismissActive(string $sourceReference): int
+    {
+        $rows = self::where('source_reference', $sourceReference)
+            ->whereNull('dismissed_at')
+            ->get();
+
+        foreach ($rows as $row) {
+            $row->dismissed_at = Carbon::now();
+            $row->save();
+        }
+
+        return $rows->count();
+    }
+
+    private static function upsertAutoOnce(array $attrs): self
     {
         // 1. Try to match an existing row by source_reference (preferred path)
         if (!empty($attrs['source_reference'])) {

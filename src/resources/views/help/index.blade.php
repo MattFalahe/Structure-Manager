@@ -4,7 +4,7 @@
 @section('page_header', trans('structure-manager::help.help_documentation'))
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=21">
 @endpush
 
 @section('full')
@@ -32,6 +32,13 @@
                             <a href="#" class="nav-link" data-section="getting-started">
                                 <i class="fas fa-rocket"></i>
                                 {{ trans('structure-manager::help.getting_started') }}
+                            </a>
+                        </li>
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-section="plugins">
+                                <i class="fas fa-puzzle-piece"></i>
+                                {{ trans('structure-manager::help.plugins') }}
+                                <span class="sm-new-badge sm-new-badge-nav">New</span>
                             </a>
                         </li>
                         <li class="nav-item">
@@ -196,6 +203,25 @@
                             <strong>{{ trans('structure-manager::help.support_project') }}:</strong>
                             {!! trans('structure-manager::help.support_list') !!}
                         </div>
+                    </div>
+                </div>
+
+                {{-- EVE Partner --}}
+                @php
+                    $partnerCode = 'MATTFALAHE';
+                @endphp
+                <div class="help-card partner-card">
+                    <div class="partner-strip">
+                        <img src="{{ asset('vendor/structure-manager/img/eve-partner.png') }}" alt="EVE Online Partner" width="330" height="48">
+                    </div>
+                    <h3><i class="fas fa-heart"></i> {{ trans('structure-manager::help.partner_title') }}</h3>
+                    <p>{!! trans('structure-manager::help.partner_desc') !!}</p>
+                    <div class="partner-code">
+                        <code>{{ $partnerCode }}</code>
+                        <button type="button" class="btn btn-sm btn-sm-secondary" data-copy="{{ $partnerCode }}">
+                            <i class="fas fa-copy"></i> {{ trans('structure-manager::help.partner_copy') }}
+                        </button>
+                        <small>{{ trans('structure-manager::help.partner_case') }}</small>
                     </div>
                 </div>
 
@@ -369,6 +395,8 @@ docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-com
                             <p>{!! trans('structure-manager::help.feature_webhook_delivery_desc') !!}</p>
                         </div>
                     </div>
+
+                    @include('structure-manager::help.partials.ecosystem-features')
                 </div>
 
                 {{-- Quick Links --}}
@@ -432,6 +460,11 @@ php artisan structure-manager:track-poses-fuel</code></pre>
                         {{ trans('structure-manager::help.success_desc') }}
                     </div>
                 </div>
+            </div>
+
+            {{-- Plugins & Ecosystem Section --}}
+            <div id="plugins" class="help-section">
+                @include('structure-manager::help.partials.ecosystem-plugins')
             </div>
 
             {{-- Features Section --}}
@@ -701,6 +734,9 @@ php artisan structure-manager:track-poses-fuel</code></pre>
 
                     <h4>{{ trans('structure-manager::help.upwell_embed_example_title') }}</h4>
                     {!! trans('structure-manager::help.upwell_embed_example') !!}
+
+                    <h4><i class="fas fa-atom"></i> {{ trans('structure-manager::help.upwell_deployment_title') }} <span class="sm-new-badge">New</span></h4>
+                    {!! trans('structure-manager::help.upwell_deployment_desc') !!}
                 </div>
             </div>
 
@@ -1191,6 +1227,9 @@ php artisan structure-manager:track-poses-fuel</code></pre>
                     {!! trans('structure-manager::help.hangar_exclusion_uses') !!}
                     <p>{!! trans('structure-manager::help.hangar_exclusion_note') !!}</p>
 
+                    <h4>{{ trans('structure-manager::help.structure_board_settings_title') }} <span class="sm-new-badge">New</span></h4>
+                    {!! trans('structure-manager::help.structure_board_settings_desc') !!}
+
                     <h4>{{ trans('structure-manager::help.settings_tips') }}</h4>
                     {!! trans('structure-manager::help.settings_tips_list') !!}
 
@@ -1363,6 +1402,16 @@ php artisan structure-manager:track-poses-fuel</code></pre>
                     <p>{!! trans('structure-manager::help.track_structure_presence_desc') !!}</p>
                     <pre><code>php artisan structure-manager:track-structure-presence</code></pre>
                     <p class="text-muted" style="font-size:0.9em;">{!! trans('structure-manager::help.track_structure_presence_cron') !!}</p>
+
+                    <h5>{{ trans('structure-manager::help.track_deployments_title') }} <span class="sm-new-badge">New</span></h5>
+                    <p>{!! trans('structure-manager::help.track_deployments_desc') !!}</p>
+                    <pre><code>php artisan structure-manager:track-deployments</code></pre>
+                    <p class="text-muted" style="font-size:0.9em;">{!! trans('structure-manager::help.track_deployments_cron') !!}</p>
+
+                    <h5>{{ trans('structure-manager::help.plugin_health_cmd_title') }} <span class="sm-new-badge">New</span></h5>
+                    <p>{!! trans('structure-manager::help.plugin_health_cmd_desc') !!}</p>
+                    <pre><code>php artisan structure-manager:plugin-health --show</code></pre>
+                    <p class="text-muted" style="font-size:0.9em;">{!! trans('structure-manager::help.plugin_health_cmd_cron') !!}</p>
 
                     <h5>{{ trans('structure-manager::help.publish_timer_schedule_events_title') }}</h5>
                     <p>{!! trans('structure-manager::help.publish_timer_schedule_events_desc') !!}</p>
@@ -1586,12 +1635,53 @@ $(document).ready(function() {
 
         // Scroll to top of content
         $('.help-content').scrollTop(0);
+
+        // Picking a section ends a search.
+        endHelpSearch();
     });
 
-    // Load section from URL hash
-    if (window.location.hash) {
-        const hash = window.location.hash.substring(1);
-        $(`.help-nav .nav-link[data-section="${hash}"]`).click();
+    // A link to another section picks it the way its nav link does.
+    $('.help-content').on('click', 'a[data-goto]', function(e) {
+        e.preventDefault();
+        $(`.help-nav .nav-link[data-section="${$(this).data('goto')}"]`).click();
+    });
+
+    // The clipboard API needs a secure context, so over plain http the code
+    // is selected instead and the reader copies it themselves.
+    $('.help-content').on('click', 'button[data-copy]', function() {
+        const $btn = $(this);
+        const code = String($btn.data('copy'));
+        const selectCode = function() {
+            const range = document.createRange();
+            range.selectNodeContents($btn.siblings('code')[0]);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+        };
+        if (!navigator.clipboard || !window.isSecureContext) {
+            selectCode();
+            return;
+        }
+        navigator.clipboard.writeText(code).then(function() {
+            $btn.html('<i class="fas fa-check"></i> ' + @json(trans('structure-manager::help.partner_copied')));
+        }, selectCode);
+    });
+
+    // A missing plugin pulses a few times as it comes into view, then stays
+    // marked. A section is hidden until it is picked, so each box waits
+    // until it can be seen.
+    if ('IntersectionObserver' in window) {
+        const pulse = new IntersectionObserver(function(entries) {
+            entries.forEach(function(entry) {
+                if (entry.isIntersecting) {
+                    entry.target.classList.add('eco-pulsing');
+                    pulse.unobserve(entry.target);
+                }
+            });
+        }, { threshold: 0.5 });
+        document.querySelectorAll('.eco-pulse').forEach(function(el) {
+            pulse.observe(el);
+        });
     }
 
     // FAQ Accordion
@@ -1599,24 +1689,43 @@ $(document).ready(function() {
         $(this).closest('.faq-item').toggleClass('open');
     });
 
-    // Search functionality
+    // Search every section, not only the open one: while a search runs,
+    // help-searching shows them all and only the matching blocks stay.
+    const searchable = '.help-card, .whats-new-box, .recent-changes-box';
+
+    function endHelpSearch() {
+        clearTimeout(searchTimeout);
+        $('#helpSearch').val('');
+        $('.help-content').removeClass('help-searching');
+        $(searchable).show();
+    }
+
     let searchTimeout;
     $('#helpSearch').on('input', function() {
         clearTimeout(searchTimeout);
         const query = $(this).val().toLowerCase();
 
         if (query.length < 2) {
-            $('.help-card').show();
+            $('.help-content').removeClass('help-searching');
+            $(searchable).show();
             return;
         }
 
         searchTimeout = setTimeout(() => {
-            $('.help-card').each(function() {
+            $('.help-content').addClass('help-searching');
+            $(searchable).each(function() {
                 const text = $(this).text().toLowerCase();
                 $(this).toggle(text.includes(query));
             });
         }, 300);
     });
+
+    // Load section from URL hash. After the search code, because a nav click
+    // ends any search and needs it declared.
+    if (window.location.hash) {
+        const hash = window.location.hash.substring(1);
+        $(`.help-nav .nav-link[data-section="${hash}"]`).click();
+    }
 });
 </script>
 @endpush

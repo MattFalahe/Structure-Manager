@@ -4,7 +4,7 @@
 @section('page_header', 'Structure Manager Settings')
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=21">
 <style>
     /* === Settings page layout (sidebar + content) === */
     .settings-wrapper {
@@ -395,6 +395,12 @@
                                 <a class="nav-link" href="#" data-section="events">
                                     <i class="fas fa-bolt"></i>
                                     Structure Events
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link" href="#" data-section="board">
+                                    <i class="fas fa-chess"></i>
+                                    Structure Board
                                 </a>
                             </li>
                             <li class="nav-item">
@@ -1302,6 +1308,45 @@ docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-com
                                 </div>
                             </div>
 
+                            {{-- Quantum Core reminders. Driven by
+                                 structure-manager:track-deployments, which reads
+                                 SeAT's own structure data, so it works without
+                                 Manager Core. There is deliberately no "off":
+                                 leaving the category unbound already does that. --}}
+                            @php($coreReminderInterval = (int) \StructureManager\Models\StructureManagerSettings::get('core_reminder_interval_minutes', \StructureManager\Services\StructureDeploymentTracker::DEFAULT_REMINDER_INTERVAL_MINUTES))
+
+                            <div class="settings-block">
+                                <h4><i class="fas fa-atom"></i> Quantum Core Reminders</h4>
+
+                                <div class="info-banner mb-3" style="border-left:4px solid #f97316;">
+                                    <i class="fas fa-bell"></i>
+                                    When anchoring finishes, a structure waits for its Quantum Core and stays vulnerable until it goes in.
+                                    While it waits, a reminder goes out at this interval until the structure reports full power or SeAT sees it online.
+                                </div>
+
+                                <div class="form-group" style="max-width:560px;">
+                                    <label for="core_reminder_interval_minutes"><strong>Remind every (minutes)</strong></label>
+                                    <input type="number" class="form-control"
+                                           id="core_reminder_interval_minutes"
+                                           name="core_reminder_interval_minutes"
+                                           min="5" max="240" step="1"
+                                           value="{{ $coreReminderInterval }}">
+                                    <small class="form-text text-muted">
+                                        The first reminder goes out this long after the wait begins, then again at every interval. Default 30.
+                                        EVE sends nothing when a core goes in, so a core is only confirmed once the 15 minute onlining window
+                                        has run, a service is online and the full power notification has arrived. That takes around 25 minutes
+                                        for a core installed straight away, so a shorter interval can send one reminder after the core is in.
+                                    </small>
+                                </div>
+
+                                <div class="info-banner" style="border-left:4px solid #3498db;">
+                                    <i class="fas fa-route"></i>
+                                    The reminders, and the alert when the wait begins, go to the <strong>Quantum Core</strong> category.
+                                    Bind a webhook to it on the
+                                    <a href="#" class="nav-section-link" data-section="notifications"><strong>Notifications</strong></a> section.
+                                </div>
+                            </div>
+
                             {{-- =========================================================
                                  Attacker Threat Intel (v2.2)
                                  Opt-in async zKillboard enrichment. When ON, each
@@ -1370,6 +1415,160 @@ docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-com
                                 section. Bind the <code>events.*</code> categories to those webhooks in the
                                 <a href="#" class="nav-section-link" data-section="notifications"><strong>Notifications</strong></a> section,
                                 where per-category role mentions override any legacy webhook role.
+                            </div>
+                        </div>
+
+                        {{-- =================== STRUCTURE BOARD SECTION ===================
+                             Who may see board timers OUTSIDE this plugin. Who may see them
+                             inside it is SeAT role work, not a setting, so this section
+                             deliberately holds no copy of those gates.
+                        ============================================================== --}}
+                        <div id="board-section" class="settings-section-pane">
+                            <div class="tab-description">
+                                <p>
+                                    <i class="fas fa-info-circle"></i>
+                                    How Structure Board timers behave outside this plugin. Who sees what
+                                    on the board itself is decided by the Structure Manager permissions you
+                                    hand out in SeAT's role editor, not here.
+                                </p>
+                            </div>
+
+                            @php($ecosystemPermissions = (bool) \StructureManager\Models\StructureManagerSettings::get('command_board_ecosystem_permissions', false))
+                            @php($mcEventBusAvailable  = class_exists('\ManagerCore\Services\EventBus'))
+
+                            <div class="settings-block">
+                                <h4><i class="fas fa-user-shield"></i> Timers in other plugins
+                                    <span class="badge" style="background:#4338ca; color:#e0e7ff; font-size:0.7em; padding:0.2em 0.5em; vertical-align:middle;">v2.0.5</span>
+                                    <span class="badge" style="background:#5b3fa8; color:#e6dcff; font-size:0.7em; padding:0.2em 0.5em; vertical-align:middle;">MANAGER CORE</span>
+                                </h4>
+
+                                <div class="info-banner mb-3" style="border-left:4px solid #4338ca;">
+                                    <i class="fas fa-share-nodes"></i>
+                                    With Manager Core installed, every board timer is published on the event bus, and
+                                    SeAT Broadcast lists them on its <strong>FC Opportunities</strong> board so an FC can
+                                    call a fleet straight off a timer. Those plugins already honour the corporation and
+                                    role gate on each timer, but they gate their own pages with their own permissions,
+                                    so an FC who cannot open the Structure Board here can still see its timers there.
+                                </div>
+
+                                @if(!$mcEventBusAvailable)
+                                    <div class="info-banner mb-3" style="border-left:4px solid #6c757d;">
+                                        <i class="fas fa-plug-circle-xmark"></i>
+                                        Manager Core is not installed, so no timer leaves this plugin and there is
+                                        nothing for this setting to act on yet. It is safe to set now: it applies
+                                        as soon as Manager Core is in place.
+                                    </div>
+                                @endif
+
+                                <div class="form-group" style="max-width:640px;{{ $mcEventBusAvailable ? '' : ' opacity:0.65;' }}">
+                                    <div class="custom-control custom-switch">
+                                        {{-- Plain checkbox. Absence from the request maps to "0" via
+                                             the booleanToggleKeys block in SettingsController::update(). --}}
+                                        <input type="checkbox" class="custom-control-input"
+                                               id="command_board_ecosystem_permissions"
+                                               name="command_board_ecosystem_permissions"
+                                               value="1"
+                                               {{ $ecosystemPermissions ? 'checked' : '' }}>
+                                        <label class="custom-control-label" for="command_board_ecosystem_permissions">
+                                            <strong>Require Structure Manager permissions in other plugins</strong>
+                                        </label>
+                                    </div>
+                                    <small class="form-text text-muted">
+                                        Default: off, which is how every release before v2.0.5 behaved. When on, each
+                                        published timer carries the permissions a viewer must hold, and a plugin showing it
+                                        checks for <strong>View Structure Board</strong>, plus <strong>View Sensitive Timers</strong>
+                                        on an anchoring or unanchoring timer. Nothing about this plugin's own pages changes
+                                        either way.
+                                        <br><br>
+                                        <strong>Hand out the permission first.</strong> Give the SeAT role your FCs are in
+                                        both their own plugin's permission and Structure Manager's View Structure Board, then
+                                        switch this on. Do it the other way round and their board empties out.
+                                        <br><br>
+                                        Takes effect in SeAT Broadcast v2.0.2 and later. An older version, or any plugin that
+                                        has not been updated for this, carries on as it does today.
+                                    </small>
+                                </div>
+
+                                <div class="info-banner" style="border-left:4px solid #3498db;">
+                                    <i class="fas fa-clock-rotate-left"></i>
+                                    Timers already sitting on another plugin's board keep whatever they were published with.
+                                    Each one picks this up the next time it changes or crosses a reminder stage, so a board
+                                    settles within a day rather than the moment you save.
+                                </div>
+                            </div>
+
+                            {{-- Which events are opsec-sensitive. Saved by its own button,
+                                 not with the page's main Save: the row's absence is what
+                                 means "nobody has decided", so writing it must be a
+                                 deliberate act. See SettingsController@saveSensitiveEvents. --}}
+                            @php($sensitivePolicy = app(\StructureManager\Services\SensitiveTimerPolicy::class))
+                            @php($sensitiveConfigured = $sensitivePolicy->isConfigured())
+                            @php($sensitiveCatalogue = $sensitivePolicy->catalogue())
+                            @php($sensitiveGroupLabels = \StructureManager\Services\SensitiveTimerPolicy::GROUP_LABELS)
+                            @php($sensitiveRecommended = \StructureManager\Services\SensitiveTimerPolicy::RECOMMENDED)
+
+                            <div class="settings-block">
+                                <h4><i class="fas fa-user-secret"></i> What counts as sensitive
+                                    <span class="badge" style="background:#4338ca; color:#e0e7ff; font-size:0.7em; padding:0.2em 0.5em; vertical-align:middle;">v2.0.5</span>
+                                </h4>
+
+                                <div class="info-banner mb-3" style="border-left:4px solid #4338ca;">
+                                    <i class="fas fa-circle-question"></i>
+                                    There is no right answer to this, so it is yours to set. A wormhole group and a
+                                    sov-holding alliance disagree about whether "a structure is anchoring" is a secret
+                                    at all. Tick what your corporation treats as sensitive. A ticked event shows only
+                                    to holders of <strong>View Sensitive Timers</strong>, to anyone matching the role
+                                    set on an individual timer, and to board admins. Nothing else about the board
+                                    changes.
+                                </div>
+
+                                @if(!$sensitiveConfigured)
+                                    <div class="info-banner mb-3" style="border-left:4px solid #e0a800;">
+                                        <i class="fas fa-triangle-exclamation"></i>
+                                        <strong>Nobody has decided yet.</strong> Until you save this, nothing is treated
+                                        as sensitive and the board behaves exactly as it did before v2.0.5. The boxes
+                                        below start on my recommendation, the deployment and removal events: they say
+                                        what you are doing rather than what is being done to you, and a new structure
+                                        is cheapest to kill during its anchoring window. Save an empty list if your
+                                        corporation treats none of it as secret. Either way, the reminder on the
+                                        Structure Board goes once you have saved.
+                                    </div>
+                                @endif
+
+                                @foreach($sensitiveCatalogue as $groupKey => $groupRows)
+                                    <h5 style="margin-top:1rem;">{{ $sensitiveGroupLabels[$groupKey] ?? ucfirst($groupKey) }}</h5>
+                                    <div style="margin-bottom:0.75rem;">
+                                        @foreach($groupRows as $row)
+                                            <div class="custom-control custom-checkbox" style="padding:0.35rem 0 0.35rem 1.75rem;">
+                                                <input type="checkbox" class="custom-control-input sm-sensitive-type"
+                                                       id="sensitive_{{ $row['type'] }}"
+                                                       name="sensitive_event_types[]"
+                                                       value="{{ $row['type'] }}"
+                                                       data-recommended="{{ in_array($row['type'], $sensitiveRecommended, true) ? '1' : '0' }}"
+                                                       {{ $row['sensitive'] ? 'checked' : '' }}>
+                                                <label class="custom-control-label" for="sensitive_{{ $row['type'] }}">
+                                                    <strong>{{ $row['label'] }}</strong>
+                                                    <br><small class="text-muted">{{ $row['reveals'] }}</small>
+                                                </label>
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                @endforeach
+
+                                <div style="margin-top:1rem;">
+                                    <button type="button" class="btn btn-sm-primary" onclick="saveSensitiveEvents()">
+                                        <i class="fas fa-save"></i> Save sensitive events
+                                    </button>
+                                    <button type="button" class="btn btn-secondary" onclick="sensitiveUseRecommended()">
+                                        Use the recommended set
+                                    </button>
+                                    <button type="button" class="btn btn-secondary" onclick="sensitiveClearAll()">
+                                        Clear all
+                                    </button>
+                                    <small class="form-text text-muted" style="margin-top:0.5rem;">
+                                        This button saves only this list. The page's main Save button leaves it alone.
+                                    </small>
+                                </div>
                             </div>
                         </div>
 
@@ -1689,7 +1888,7 @@ function showAddWebhookModal() {
     $('#webhook_description').val('');
     $('#webhook_role_mention').val('');
     $('#webhook_enabled').prop('checked', true);
-    $('#webhookModal').modal('show');
+    $('#webhookModal').appendTo('body').modal('show');
 }
 
 function editWebhook(id) {
@@ -1703,7 +1902,7 @@ function editWebhook(id) {
         $('#webhook_description').val(webhook.description || '');
         $('#webhook_role_mention').val(webhook.role_mention || '');
         $('#webhook_enabled').prop('checked', webhook.enabled);
-        $('#webhookModal').modal('show');
+        $('#webhookModal').appendTo('body').modal('show');
     });
 }
 
@@ -1719,6 +1918,35 @@ function deleteWebhook(id) {
     $('<input type="hidden" name="_token">').val('{{ csrf_token() }}').appendTo($form);
     $('<input type="hidden" name="_method" value="DELETE">').appendTo($form);
     $form.appendTo('body').submit();
+}
+
+// Saves the sensitive-event list on its own. The boxes sit inside the page's
+// main settings form, which deliberately ignores them, so they are posted
+// here instead. Same explicit-form approach as deleteWebhook above: @csrf
+// inside a JS string does not produce a usable token input.
+function saveSensitiveEvents() {
+    const action = '{{ route("structure-manager.settings.sensitive-events") }}';
+    const $form = $('<form method="POST"></form>').attr('action', action);
+    $('<input type="hidden" name="_token">').val('{{ csrf_token() }}').appendTo($form);
+
+    // Nothing ticked posts no entries at all, which the controller reads as
+    // "this corporation treats none of it as sensitive". That is a decision,
+    // not an empty submission.
+    $('.sm-sensitive-type:checked').each(function () {
+        $('<input type="hidden" name="sensitive_event_types[]">').val($(this).val()).appendTo($form);
+    });
+
+    $form.appendTo('body').submit();
+}
+
+function sensitiveUseRecommended() {
+    $('.sm-sensitive-type').each(function () {
+        $(this).prop('checked', String($(this).data('recommended')) === '1');
+    });
+}
+
+function sensitiveClearAll() {
+    $('.sm-sensitive-type').prop('checked', false);
 }
 
 function testWebhook(id) {
@@ -1853,6 +2081,20 @@ function testWebhook(id) {
 
         const raw = ($input.val() || '').trim();
         if (raw === '') { $display.empty(); return; }
+
+        // "none" mentions no one and stops the fallback to the category
+        // default and the webhook's own role (WebhookDispatcher::NO_MENTION).
+        if (raw.toLowerCase() === 'none') {
+            const scope = $input.hasClass('js-binding-role')
+                ? 'No ping, even if the category or webhook has a role'
+                : 'No ping for bindings without a role of their own';
+            $display.empty().append(
+                $('<span class="sm-role-pill is-silenced"></span>')
+                    .append($('<i class="fas fa-bell-slash"></i>'))
+                    .append($('<span></span>').text(scope))
+            );
+            return;
+        }
 
         const isRole = /^<@&\d+>$/.test(raw) || /^\d+$/.test(raw);
         const isUser = /^<@!?\d+>$/.test(raw);
@@ -2028,6 +2270,15 @@ function testWebhook(id) {
         openRolePicker();
     });
 
+    // "No ping" fills in none. Blur is what saves a category role and what
+    // repaints the pill; a binding still needs its Save button, as a picked
+    // role does.
+    $(document).on('click', '.js-no-ping', function () {
+        $(this).closest('.role-field').find('.js-category-role, .js-binding-role').first()
+            .val('none')
+            .trigger('blur');
+    });
+
     // INLINE picker — supports multiple instances on the same page via
     // data-picker-id (the inline picker div) + data-input-id (the input
     // that should receive the mention). One handler covers all pickers.
@@ -2095,18 +2346,39 @@ function testWebhook(id) {
         });
     }
 
+    // Role names are whatever someone with Manage Roles typed on Discord, so
+    // they are escaped before they go into the picker's markup.
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, function (c) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+        });
+    }
+
+    function roleSourcesOf(r) {
+        return (r.sources && r.sources.length) ? r.sources : [r.source];
+    }
+
+    // A role in two sources counts under both, because narrowing the list to
+    // one source has to show everything that source has.
+    function countRolesPerSource(roles) {
+        const perSource = {};
+        roles.forEach(function (r) {
+            roleSourcesOf(r).forEach(function (s) { perSource[s] = (perSource[s] || 0) + 1; });
+        });
+        return perSource;
+    }
+
     function renderInlineRolePickerBody($body, res, pickerId) {
         if (!res.roles || res.roles.length === 0) {
             $body.html(`
                 <div class="alert alert-warning" style="margin-bottom:0;">
-                    <strong>No roles returned from ${res.label || 'provider'}.</strong><br>
+                    <strong>No roles returned from ${escapeHtml(res.label || 'provider')}.</strong><br>
                     Enter the mention manually as <code>&lt;@&amp;ROLE_ID&gt;</code> or raw role ID.
                 </div>`);
             return;
         }
 
-        const perSource = {};
-        res.roles.forEach(function (r) { perSource[r.source] = (perSource[r.source] || 0) + 1; });
+        const perSource = countRolesPerSource(res.roles);
         const sourceLabels = {
             'discord-roles-table':  'SeAT Broadcast',
             'seat-connector':       'SeAT Connector',
@@ -2151,7 +2423,7 @@ function testWebhook(id) {
             const dot = hex
                 ? `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${hex}; margin-right:6px; vertical-align:middle;"></span>`
                 : '';
-            const format = (r.mention_format || ('<@&' + r.id + '>')).replace(/"/g, '&quot;');
+            const format = escapeHtml(r.mention_format || ('<@&' + r.id + '>'));
             const primarySrc = r.source;
             const alsoIn = (r.sources || []).filter(s => s !== primarySrc);
             const primaryBadge = `<span class="badge" style="background:${sourceColors[primarySrc]||'#666'}; color:#000; font-weight:700; font-size:0.65rem; padding:2px 6px; margin-left:4px; vertical-align:middle;">${sourceLabels[primarySrc]||primarySrc}</span>`;
@@ -2159,13 +2431,13 @@ function testWebhook(id) {
                 ? `<span class="badge badge-secondary" style="color:#fff; font-weight:600; font-size:0.65rem; padding:2px 6px; margin-left:2px;" title="Also in: ${alsoIn.map(s => sourceLabels[s]||s).join(', ')}">+${alsoIn.length}</span>`
                 : '';
             html += `<button type="button" class="btn btn-sm btn-outline-primary js-role-pick-btn"
-                data-role-id="${r.id}"
-                data-role-name="${r.name}"
+                data-role-id="${escapeHtml(r.id)}"
+                data-role-name="${escapeHtml(r.name)}"
                 data-mention-format="${format}"
-                data-source="${primarySrc}"
+                data-sources="${escapeHtml(roleSourcesOf(r).join(' '))}"
                 style="text-align:left;">
-                ${dot}${r.name}
-                <small style="opacity:0.55; margin-left:4px;">#${r.id.slice(-6)}</small>
+                ${dot}${escapeHtml(r.name)}
+                <small style="opacity:0.55; margin-left:4px;">#${escapeHtml(String(r.id).slice(-6))}</small>
                 ${primaryBadge}${extraBadge}
             </button>`;
         });
@@ -2180,9 +2452,9 @@ function testWebhook(id) {
             const textV = ($('#' + filterId).val() || '').toLowerCase();
             const srcV  = $('#' + sourceFilterId).val() || '';
             $('#' + listId + ' .js-role-pick-btn').each(function () {
-                const n = ($(this).data('role-name') + ' ' + $(this).data('role-id')).toLowerCase();
-                const s = $(this).data('source');
-                $(this).toggle(n.includes(textV) && (!srcV || s === srcV));
+                const n = ($(this).attr('data-role-name') + ' ' + $(this).attr('data-role-id')).toLowerCase();
+                const s = ($(this).attr('data-sources') || '').split(' ');
+                $(this).toggle(n.includes(textV) && (!srcV || s.indexOf(srcV) !== -1));
             });
         };
         $('#' + filterId).on('input', applyFilter);
@@ -2202,6 +2474,10 @@ function testWebhook(id) {
             // Fallback if connector isn't detected
             return;
         }
+        // Its own wrapper on <body>, so the picker keeps this page's styling.
+        if (!$modal.parent().hasClass('sm-modal-host')) {
+            $('<div class="structure-manager-wrapper sm-modal-host"></div>').appendTo('body').append($modal);
+        }
         const $body = $('#rolePickerBody');
         $body.html('<div class="text-center" style="padding:1rem;"><i class="fas fa-spinner fa-spin"></i> Loading...</div>');
         $modal.modal('show');
@@ -2210,17 +2486,13 @@ function testWebhook(id) {
             if (!res.roles || res.roles.length === 0) {
                 $body.html(`
                     <div class="alert alert-warning">
-                        <strong>No roles returned from ${res.label || 'provider'}.</strong><br>
+                        <strong>No roles returned from ${escapeHtml(res.label || 'provider')}.</strong><br>
                         Enter the mention manually as <code>&lt;@&amp;ROLE_ID&gt;</code> or raw role ID.
                     </div>`);
                 return;
             }
 
-            // Count roles per source (unique by snowflake, but counted per primary tag)
-            const perSource = {};
-            res.roles.forEach(function (r) {
-                perSource[r.source] = (perSource[r.source] || 0) + 1;
-            });
+            const perSource = countRolesPerSource(res.roles);
             const sourceLabels = {
                 // Display names follow the project's canonical naming convention:
                 // "SeAT Broadcast" is the display name for the seat-discord-pings
@@ -2269,7 +2541,7 @@ function testWebhook(id) {
                 const dot = hex
                     ? `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${hex}; margin-right:6px; vertical-align:middle;"></span>`
                     : '';
-                const format = (r.mention_format || ('<@&' + r.id + '>')).replace(/"/g, '&quot;');
+                const format = escapeHtml(r.mention_format || ('<@&' + r.id + '>'));
                 // Source badge: small colored indicator. If role is in multiple sources, show a "+N" tag.
                 // Black text + bold + larger padding keeps the label readable on
                 // the bright accent colors (vs the older near-invisible thin white).
@@ -2280,13 +2552,13 @@ function testWebhook(id) {
                     ? `<span class="badge badge-secondary" style="color:#fff; font-weight:600; font-size:0.65rem; padding:2px 6px; margin-left:2px;" title="Also in: ${alsoIn.map(s => sourceLabels[s]||s).join(', ')}">+${alsoIn.length}</span>`
                     : '';
                 html += `<button type="button" class="btn btn-sm btn-outline-primary js-role-pick-btn"
-                    data-role-id="${r.id}"
-                    data-role-name="${r.name}"
+                    data-role-id="${escapeHtml(r.id)}"
+                    data-role-name="${escapeHtml(r.name)}"
                     data-mention-format="${format}"
-                    data-source="${primarySrc}"
+                    data-sources="${escapeHtml(roleSourcesOf(r).join(' '))}"
                     style="text-align:left;">
-                    ${dot}${r.name}
-                    <small style="opacity:0.55; margin-left:4px;">#${r.id.slice(-6)}</small>
+                    ${dot}${escapeHtml(r.name)}
+                    <small style="opacity:0.55; margin-left:4px;">#${escapeHtml(String(r.id).slice(-6))}</small>
                     ${primaryBadge}${extraBadge}
                 </button>`;
             });
@@ -2297,10 +2569,10 @@ function testWebhook(id) {
                 const textV = ($('#roleFilter').val() || '').toLowerCase();
                 const srcV  = $('#sourceFilter').val() || '';
                 $('#roleList .js-role-pick-btn').each(function () {
-                    const n = ($(this).data('role-name') + ' ' + $(this).data('role-id')).toLowerCase();
-                    const s = $(this).data('source');
+                    const n = ($(this).attr('data-role-name') + ' ' + $(this).attr('data-role-id')).toLowerCase();
+                    const s = ($(this).attr('data-sources') || '').split(' ');
                     const matchesText = n.includes(textV);
-                    const matchesSrc = !srcV || s === srcV;
+                    const matchesSrc = !srcV || s.indexOf(srcV) !== -1;
                     $(this).toggle(matchesText && matchesSrc);
                 });
             };

@@ -11,6 +11,7 @@ use StructureManager\Models\StructureManagerSettings;
 use StructureManager\Models\Timer;
 use StructureManager\Models\WebhookConfiguration;
 use StructureManager\Services\IdResolver;
+use StructureManager\Services\StructureDeploymentTracker;
 use StructureManager\Services\TestDataGenerator;
 use StructureManager\Services\WebhookDispatcher;
 use Carbon\Carbon;
@@ -85,6 +86,22 @@ class StructureEventHandler
         'SovCommandNodeEventStarted',
     ];
 
+    // Sent the moment anchoring finishes. Despite the name the structure is
+    // not online: it is waiting for the Quantum Core named in
+    // requiresDeedTypeID, vulnerable until it goes in, and in-game this reads
+    // "now awaiting its Quantum Core to be installed". Drives the core stage
+    // of the deployment tracker.
+    const CORE_STAGE_TYPES = [
+        'StructureOnline',
+    ];
+
+    /**
+     * Set while handling a StructureWentHighPower that ends a deployment, so
+     * the embed can say the structure reached full power rather than got it
+     * back.
+     */
+    private bool $firstFullPower = false;
+
     /**
      * Entry point called by MC's registry OR SM's fallback job.
      */
@@ -138,6 +155,7 @@ class StructureEventHandler
             self::FUEL_EVENT_TYPES,
             self::SERVICES_OFFLINE_TYPES,
             self::SOVEREIGNTY_TYPES,
+            self::CORE_STAGE_TYPES,
             // POS types are handled by PosEventHandler but ride the same
             // ingestion pipeline, so they have to appear here for the sweep
             // and the Manager Core registration to pick them up.
@@ -219,7 +237,7 @@ class StructureEventHandler
             \StructureManager\Services\WebhookDeliveryService::sendByUrl(
                 $binding['webhook_url'],
                 $finalPayload,
-                $category,
+                'events.' . $categoryKey,
                 "{$notification->type} (notification #{$notification->notification_id})"
             );
         }
@@ -297,8 +315,10 @@ class StructureEventHandler
      *   StructureUnderAttack  → reinforce_shield (timer = notification.timestamp, i.e. now)
      *   StructureLostShields  → reinforce_armor  (timer = state_timer_end from corporation_structures)
      *   StructureLostArmor    → reinforce_hull   (timer = state_timer_end)
-     *   StructureDestroyed    → reinforce_hull   (timer = now, severity=critical)
-     *   StructureAnchoring    → anchor_start     (timer = now + 24h approx)
+     *   StructureDestroyed    → destroyed        (timer = now, severity=critical)
+     *   StructureAnchoring    → anchor_start     (deployment stage, handed to
+     *                                             StructureDeploymentTracker;
+     *                                             timer = end of deployment)
      *   StructureUnanchoring  → unanchor_start   (timer = now + 7d approx)
      *   OwnershipTransferred  → ownership_transferred (timer = now)
      *
@@ -307,6 +327,31 @@ class StructureEventHandler
      */
     private function upsertBoardTimer($notification, string $internalCategory): void
     {
+        // Our own structure's deployment is followed stage by stage rather
+        // than as one row per notification, so it can carry on through
+        // anchoring and the Quantum Core stage.
+        if ($notification->type === 'StructureAnchoring' && $this->recordDeploymentStage($notification)) {
+            return;
+        }
+        if (in_array($notification->type, self::CORE_STAGE_TYPES, true)) {
+            $this->recordCoreStage($notification);
+
+            return;
+        }
+
+        // Nothing marks the core going in. Full power, once the structure has
+        // onlined and a service is running, is the first notice EVE gives
+        // that a deployment is over. High power never gets a board row.
+        if ($notification->type === 'StructureWentHighPower') {
+            $entityId = $this->readEntityId($notification->parsed_data ?? []);
+            if ($entityId !== null && StructureDeploymentTracker::isRecentDeployment($entityId)) {
+                $this->firstFullPower = true;
+                StructureDeploymentTracker::finish($entityId);
+            }
+
+            return;
+        }
+
         $eventType = $this->notificationTypeToBoardEvent($notification->type);
         if ($eventType === null) {
             return;
@@ -353,6 +398,12 @@ class StructureEventHandler
                 } catch (\Throwable $e) {
                     Log::warning("StructureEventHandler: escalation cleanup for structure {$entityId} failed: " . $e->getMessage());
                     // Non-fatal — proceed with creating the new reinforce row
+                }
+
+                // A structure killed before it came online takes its
+                // deployment stages with it.
+                if ($eventType === 'destroyed') {
+                    StructureDeploymentTracker::finish($entityId, false);
                 }
             }
         }
@@ -536,20 +587,138 @@ class StructureEventHandler
     }
 
     /**
+     * Hand a StructureAnchoring notification to the deployment tracker as the
+     * deployment stage: the board counts down to the end of deployment, when
+     * the first vulnerable window opens.
+     *
+     * Returns false only when the payload is missing what the stage needs,
+     * so the caller can fall back to the plain one-row-per-notification path.
+     */
+    private function recordDeploymentStage($notification): bool
+    {
+        $data = $notification->parsed_data ?? [];
+        $structureId = $this->readEntityId($data);
+
+        if ($structureId === null || empty($data['timeLeft']) || !is_numeric($data['timeLeft'])) {
+            return false;
+        }
+
+        $deploymentEnds = Carbon::parse($notification->timestamp)
+            ->addSeconds((int) max(0, ((int) $data['timeLeft']) / 10_000_000));
+
+        $notes = null;
+        if (!empty($data['vulnerableTime']) && is_numeric($data['vulnerableTime']) && (int) $data['vulnerableTime'] > 0) {
+            $closes = $deploymentEnds->copy()->addSeconds((int) (((int) $data['vulnerableTime']) / 10_000_000));
+            $notes = 'Vulnerable ' . $deploymentEnds->format('H:i') . ' to ' . $closes->format('H:i') . ' UTC';
+        }
+
+        StructureDeploymentTracker::reachStage(
+            $structureId,
+            StructureDeploymentTracker::STAGE_DEPLOYMENT,
+            $deploymentEnds,
+            $this->deploymentContext($notification, $data),
+            $notes
+        );
+
+        return true;
+    }
+
+    /**
+     * Anchoring has finished and the structure is waiting for its core. The
+     * notification's timestamp is when the wait began.
+     */
+    private function recordCoreStage($notification): void
+    {
+        $data = $notification->parsed_data ?? [];
+        $structureId = $this->readEntityId($data);
+
+        if ($structureId === null) {
+            Log::warning("StructureEventHandler: {$notification->type} #{$notification->notification_id} carried no structure ID; core stage not recorded");
+
+            return;
+        }
+
+        // A structure that names no core to install has nothing to wait
+        // for, so finishing anchoring is the end of its deployment.
+        if (empty($data['requiresDeedTypeID']) || !is_numeric($data['requiresDeedTypeID'])) {
+            StructureDeploymentTracker::finish($structureId);
+
+            return;
+        }
+
+        StructureDeploymentTracker::reachStage(
+            $structureId,
+            StructureDeploymentTracker::STAGE_CORE,
+            $this->coreWaitStartedAt($structureId, Carbon::parse($notification->timestamp)),
+            $this->deploymentContext($notification, $data),
+            StructureDeploymentTracker::coreNote($this->resolveTypeName((int) $data['requiresDeedTypeID']))
+        );
+    }
+
+    /**
+     * When the core wait began. EVE stamps the notification to the nearest
+     * minute, while SeAT holds the anchoring timer to the second, and the
+     * state poll reads that timer. Using it here as well keeps the board, the
+     * alert and the reminders on the same time.
+     */
+    private function coreWaitStartedAt(int $structureId, Carbon $notified): Carbon
+    {
+        $anchoringEnded = DB::table('corporation_structures')
+            ->where('structure_id', $structureId)
+            ->where('state', 'anchoring')
+            ->value('state_timer_end');
+
+        if ($anchoringEnded) {
+            $exact = Carbon::parse($anchoringEnded);
+            if (abs($exact->getTimestamp() - $notified->getTimestamp()) <= 120) {
+                return $exact;
+            }
+        }
+
+        return $notified;
+    }
+
+    /**
+     * Board context for a deployment stage row, from the notification. A
+     * freshly dropped structure is not in universe_structures yet, so the
+     * name is often missing here; the state poll fills it in later.
+     */
+    private function deploymentContext($notification, array $data): array
+    {
+        $meta = $this->resolveStructureMeta($data);
+
+        return [
+            'structure_name'         => $meta['name'],
+            'structure_type'         => $meta['type'],
+            'structure_type_id'      => $this->readStructureTypeId($data),
+            'system_id'              => $this->readSystemId($data),
+            'system_name'            => $meta['system_name'],
+            'system_security'        => $meta['system_security'],
+            'corporation_id'         => (int) $notification->corporation_id,
+            'owner_corporation_name' => DB::table('corporation_infos')
+                ->where('corporation_id', $notification->corporation_id)
+                ->value('name'),
+        ];
+    }
+
+    /**
      * Publish a structure.alert.* event on Manager Core's EventBus when the
      * incoming notification represents an actionable threat. Cross-plugin
      * subscribers (Mining Manager fires extraction_at_risk; future plugins
      * can subscribe similarly) react to these.
      *
-     * Mapping (matches the contract in
-     * project_structure_manager_destruction_detection.md and the existing
-     * NotifyUpwellLowFuel::publishFuelCriticalEvent for fuel_critical):
+     * Mapping (same envelope as NotifyUpwellLowFuel::publishFuelCriticalEvent
+     * uses for fuel_critical):
      *
      *   StructureLostShields / SkyhookLostShields → structure.alert.shield_reinforced
      *   StructureLostArmor                        → structure.alert.armor_reinforced
+     *   StructureDestroyed / SkyhookDestroyed     → structure.alert.destroyed
+     *   OwnershipTransferred                      → structure.alert.transferred
      *
-     * Other reinforce flavors (hull_reinforced, destroyed) ship in later SM
-     * work — see project_structure_manager_destruction_detection.md.
+     * hull_reinforced comes from TrackStructurePresence, which reads the state
+     * column, because CCP's notifications don't mark the start of hull
+     * reliably. A structure that vanishes without a StructureDestroyed is
+     * caught there too.
      *
      * No-op if Manager Core is not installed (class_exists guard). No filter
      * by structure type — SM publishes broadly so future subscribers can use
@@ -570,12 +739,17 @@ class StructureEventHandler
             'StructureAnchoring', 'AllAnchoringMsg'             => 'anchoring_started',
             'SovStructureReinforced'                            => 'sov_reinforced',
             'EntosisCaptureStarted', 'SovCommandNodeEventStarted' => 'entosis_in_progress',
+            'OwnershipTransferred'                              => 'transferred',
             default                                              => null,
         };
 
         if ($alertFlavor === null) {
             return;
         }
+
+        // A transfer is no attack: its charID is the director who handed the
+        // structure over, so none of it goes into the attacker fields.
+        $isTransfer = $alertFlavor === 'transferred';
 
         if (!class_exists('\\ManagerCore\\Services\\EventBus')) {
             return;
@@ -665,11 +839,11 @@ class StructureEventHandler
         // a single attacker_resolution_status so subscribers can label "(name
         // pending)" / "Aggressor pending verification" instead of rendering
         // "Unknown" or omitting the data.
-        $attackerCharacterId   = isset($data['charID'])     ? (int) $data['charID']     : null;
-        $attackerCorporationId = isset($data['corpID'])     ? (int) $data['corpID']     : null;
-        $attackerAllianceId    = isset($data['allianceID']) ? (int) $data['allianceID'] : null;
-        $attackerCorporation   = $data['corpName']     ?? null;
-        $attackerAlliance      = $data['allianceName'] ?? null;
+        $attackerCharacterId   = !$isTransfer && isset($data['charID'])     ? (int) $data['charID']     : null;
+        $attackerCorporationId = !$isTransfer && isset($data['corpID'])     ? (int) $data['corpID']     : null;
+        $attackerAllianceId    = !$isTransfer && isset($data['allianceID']) ? (int) $data['allianceID'] : null;
+        $attackerCorporation   = $isTransfer ? null : ($data['corpName'] ?? null);
+        $attackerAlliance      = $isTransfer ? null : ($data['allianceName'] ?? null);
 
         // Resolve attacker identity via the unified IdResolver. Three-tier
         // chain: SeAT's character_infos / universe_names → 7-day Laravel
@@ -699,7 +873,9 @@ class StructureEventHandler
         //   resolved   = full identity (charID + name)
         //   partial    = some IDs/names but no full character resolution
         //   unresolved = nothing useful
-        if ($attackerCharacterId && $attackerCharacterName) {
+        if ($isTransfer) {
+            $attackerResolutionStatus = null;
+        } elseif ($attackerCharacterId && $attackerCharacterName) {
             $attackerResolutionStatus = 'resolved';
         } elseif ($attackerCharacterId || $attackerCorporationId || $attackerCorporation || $attackerAlliance) {
             $attackerResolutionStatus = 'partial';
@@ -730,6 +906,7 @@ class StructureEventHandler
             //   anchoring_started                              = warning (24h timer, planning event)
             'severity'                  => match ($alertFlavor) {
                 'anchoring_started' => 'warning',
+                'transferred'       => 'info',
                 default             => 'critical',
             },
             'source_reference'          => isset($notification->notification_id)
@@ -775,9 +952,9 @@ class StructureEventHandler
             ),
         ];
 
-        // For 'destroyed' alerts, add the destruction-specific fields the
-        // contract requires (see project_structure_manager_destruction_detection.md
-        // payload contract). HIGH-confidence detection from a CCP notification
+        // For 'destroyed' alerts, add the destruction-specific fields
+        // subscribers read. TrackStructurePresence sets the same four on its
+        // grace-period path. HIGH-confidence detection from a CCP notification
         // is the gold standard — destroyed_at is the notification timestamp.
         if ($alertFlavor === 'destroyed') {
             $destroyedAtIso = isset($notification->timestamp)
@@ -788,6 +965,35 @@ class StructureEventHandler
             $context['killmail_url']       = null; // Could be enriched via zKillboard later (LOW-confidence cross-ref)
             $context['final_timer_result'] = 'destroyed_via_notification';
             $context['eve_time']           = $destroyedAtIso;                // event "happened" at destruction
+        }
+
+        // For 'transferred': who had it, who has it now, and when it changed
+        // hands. Subscribers need the moment itself: Mining Manager taxes the
+        // mining done at the refinery up to it.
+        //
+        // Every director of the old and the new owner gets a copy of the
+        // notification, each with its own notification_id, so the reference
+        // is the structure and the moment instead. Manager Core lets one
+        // event per reference through.
+        if ($isTransfer) {
+            $transferredAt = isset($notification->timestamp)
+                ? Carbon::parse($notification->timestamp)->utc()
+                : Carbon::now()->utc();
+            $oldOwnerId = !empty($data['oldOwnerCorpID']) ? (int) $data['oldOwnerCorpID'] : null;
+            $newOwnerId = !empty($data['newOwnerCorpID']) ? (int) $data['newOwnerCorpID'] : null;
+            $byCharacterId = !empty($data['charID']) ? (int) $data['charID'] : null;
+
+            $context['transferred_at']                = $transferredAt->toIso8601String();
+            $context['eve_time']                      = $context['transferred_at'];
+            $context['timer_ends_at']                 = null;
+            $context['old_owner_corporation_id']      = $oldOwnerId;
+            $context['old_owner_corporation_name']    = $oldOwnerId ? $this->resolveCorporationName($oldOwnerId) : null;
+            $context['new_owner_corporation_id']      = $newOwnerId;
+            $context['new_owner_corporation_name']    = $newOwnerId ? $this->resolveCorporationName($newOwnerId) : null;
+            $context['owner_corporation_name']        = $context['new_owner_corporation_name'];
+            $context['transferred_by_character_id']   = $byCharacterId;
+            $context['transferred_by_character_name'] = $byCharacterId ? IdResolver::characterName($byCharacterId) : null;
+            $context['source_reference']              = 'transfer:' . $structureId . ':' . $transferredAt->getTimestamp();
         }
 
         $payload = AlertEventEnvelope::build($alertFlavor, $context);
@@ -963,16 +1169,12 @@ class StructureEventHandler
      */
     private function resolveEveTimeForEvent($notification, string $eventType, array $data): Carbon
     {
-        // For reinforce progression, prefer the state_timer_end on the structure.
-        // Read entity ID via the centralized helper so skyhooks (skyhookID) work
-        // alongside Upwell (structureID).
-        $entityId = $this->readEntityId($data);
-        if (in_array($eventType, ['reinforce_armor', 'reinforce_hull'], true) && $entityId !== null) {
-            $timerEnd = DB::table('corporation_structures')
-                ->where('structure_id', $entityId)
-                ->value('state_timer_end');
-            if ($timerEnd) {
-                return Carbon::parse($timerEnd);
+        // Reinforce progression. Read entity ID via the centralized helper so
+        // skyhooks (skyhookID) work alongside Upwell (structureID).
+        if (in_array($eventType, ['reinforce_armor', 'reinforce_hull'], true)) {
+            $timerEnd = $this->resolveReinforceTimerEnd($notification, $data, $this->readEntityId($data));
+            if ($timerEnd !== null) {
+                return $timerEnd;
             }
         }
 
@@ -1018,6 +1220,44 @@ class StructureEventHandler
     }
 
     /**
+     * When the shield or armor timer a StructureLostShields / LostArmor
+     * notification announces ends.
+     *
+     * SeAT refreshes corporation_structures on its own schedule, so a
+     * notification fast-polled by Manager Core usually gets here first, and
+     * state_timer_end is then empty or still the previous timer. Only a value
+     * after the notification counts. Then CCP's own fields: `timestamp` is the
+     * timer end as a FILETIME, exact to the second, and `timeLeft` the time
+     * left from the notification, which EVE rounds to the minute.
+     */
+    private function resolveReinforceTimerEnd($notification, array $data, ?int $entityId): ?Carbon
+    {
+        $sent = Carbon::parse($notification->timestamp);
+
+        if ($entityId !== null) {
+            $stateTimerEnd = DB::table('corporation_structures')
+                ->where('structure_id', $entityId)
+                ->value('state_timer_end');
+            if ($stateTimerEnd && Carbon::parse($stateTimerEnd)->gt($sent)) {
+                return Carbon::parse($stateTimerEnd);
+            }
+        }
+
+        if (!empty($data['timestamp']) && is_numeric($data['timestamp'])) {
+            $unixSeconds = (int) (((int) $data['timestamp']) / 10_000_000) - 11_644_473_600;
+            if ($unixSeconds > $sent->getTimestamp()) {
+                return Carbon::createFromTimestamp($unixSeconds, 'UTC');
+            }
+        }
+
+        if (!empty($data['timeLeft']) && is_numeric($data['timeLeft']) && (int) $data['timeLeft'] > 0) {
+            return $sent->copy()->addSeconds((int) (((int) $data['timeLeft']) / 10_000_000));
+        }
+
+        return null;
+    }
+
+    /**
      * Map internal category name (attack / lifecycle / fuel) to the
      * notification_categories.category_key value used in the DB.
      */
@@ -1029,6 +1269,7 @@ class StructureEventHandler
             'fuel'             => 'structure_fuel_events',
             'services_offline' => 'services_offline',
             'sovereignty'      => 'sovereignty',
+            'core'             => 'quantum_core',
             default            => null,
         };
     }
@@ -1052,9 +1293,86 @@ class StructureEventHandler
                 return $this->buildServicesOfflinePayload($notification, $data, $meta);
             case 'sovereignty':
                 return $this->buildSovereigntyPayload($notification, $data, $meta);
+            case 'core':
+                return $this->buildCoreStagePayload($notification, $data, $meta);
             default:
                 return null;
         }
+    }
+
+    /**
+     * Anchoring is over and the structure is waiting for its Quantum Core.
+     * The reminder that follows if nobody acts comes from
+     * StructureDeploymentTracker; this is the first word of it.
+     */
+    private function buildCoreStagePayload($notification, array $data, array $meta): array
+    {
+        $since = Carbon::parse($notification->timestamp);
+        $structureId = $this->readEntityId($data);
+        if ($structureId !== null) {
+            $since = $this->coreWaitStartedAt($structureId, $since);
+        }
+        $name  = $meta['name'] ?? $meta['type'] ?? 'Structure';
+
+        // YAML carries the core's type ID as a float (56202.0).
+        $coreTypeId = !empty($data['requiresDeedTypeID']) && is_numeric($data['requiresDeedTypeID'])
+            ? (int) $data['requiresDeedTypeID']
+            : null;
+
+        $fields = [];
+        $fields[] = ['name' => "\u{1F4CD} Location", 'value' => $meta['system'] ?? 'Unknown', 'inline' => true];
+        $fields[] = ['name' => 'Structure Type', 'value' => $meta['type'] ?? 'Unknown', 'inline' => true];
+
+        if ($coreTypeId === null) {
+            // Nothing to install, so there is no wait to report.
+            $title       = "{$name} has finished anchoring";
+            $description = 'No Quantum Core is required, so the structure comes online without one.';
+            $content     = '**Anchoring Complete**';
+            $color       = 3066993;
+        } else {
+            $title       = "{$name} is waiting for its Quantum Core";
+            $description = 'Anchoring has finished. The structure stays vulnerable and cannot come online until its Quantum Core is installed.';
+            $content     = '**Awaiting Quantum Core**';
+            $color       = 0xf97316;
+
+            $fields[] = [
+                'name'   => "\u{23F3} Waiting Since",
+                'value'  => $since->format('Y-m-d H:i') . " UTC\n*(" . $since->diffForHumans() . ')*',
+                'inline' => true,
+            ];
+            $fields[] = ['name' => "\u{1F48E} Core Needed", 'value' => $this->resolveTypeName($coreTypeId), 'inline' => true];
+        }
+
+        $corpName = $this->resolveCorporationName((int) $notification->corporation_id);
+        if (!empty($corpName)) {
+            $fields[] = [
+                'name'   => 'Owning Corporation',
+                'value'  => "[{$corpName}](https://zkillboard.com/corporation/{$notification->corporation_id}/)",
+                'inline' => true,
+            ];
+        }
+
+        if (!empty($meta['dotlan_url'])) {
+            $fields[] = [
+                'name'   => "\u{1F5FA} Map",
+                'value'  => "[{$meta['system_name']} ({$meta['region_name']})]({$meta['dotlan_url']})",
+                'inline' => true,
+            ];
+        }
+
+        return [
+            'content' => $content,
+            'embeds'  => [[
+                'title'       => $title,
+                'description' => $description,
+                'color'       => $color,
+                'fields'      => $fields,
+                'footer'      => ['text' => $this->buildFooterText($notification)],
+                'timestamp'   => $since->toIso8601String(),
+            ]],
+            'username'         => 'SeAT Structure Manager',
+            'allowed_mentions' => ['parse' => [], 'users' => [], 'roles' => []],
+        ];
     }
 
     private function buildAttackPayload($notification, array $data, array $meta): array
@@ -1314,6 +1632,7 @@ class StructureEventHandler
         // Anchoring / Unanchoring: humanize CCP's nanosecond timeLeft into a
         // proper completion timestamp + remaining countdown. Operators care
         // exactly when these complete (anchoring deadline, unanchor abort window).
+        $deploymentEnds = null;
         if (in_array($type, ['StructureAnchoring', 'StructureUnanchoring', 'AllAnchoringMsg', 'SkyhookDeployed'], true)
             && !empty($data['timeLeft'])
             && is_numeric($data['timeLeft'])
@@ -1322,10 +1641,20 @@ class StructureEventHandler
             $base = Carbon::parse($notification->timestamp);
             $fmt  = $this->formatCcpDuration((int) $data['timeLeft'], $base);
 
+            // On our own StructureAnchoring, timeLeft is the deployment phase,
+            // not the anchoring timer. The in-game text reads "being deployed
+            // for the next 14 minutes, at the end of which it will become
+            // vulnerable for 15 minutes". Anchoring and the Quantum Core stage
+            // come after it, and the Structure Board follows those.
+            if ($type === 'StructureAnchoring') {
+                $deploymentEnds = $fmt['absolute'];
+            }
+
             $completionLabel = match ($type) {
-                'StructureAnchoring', 'AllAnchoringMsg', 'SkyhookDeployed' => 'Anchoring Completes',
-                'StructureUnanchoring'                                    => 'Unanchoring Completes',
-                default                                                    => 'Completes',
+                'StructureAnchoring'                  => 'Deployment Ends',
+                'AllAnchoringMsg', 'SkyhookDeployed'  => 'Anchoring Completes',
+                'StructureUnanchoring'                => 'Unanchoring Completes',
+                default                               => 'Completes',
             };
 
             $fields[] = [
@@ -1344,12 +1673,18 @@ class StructureEventHandler
             && is_numeric($data['vulnerableTime'])
             && (int) $data['vulnerableTime'] > 0
         ) {
-            // Vulnerable time is a duration, not an absolute time — the human
-            // representation alone is what the operator needs.
-            $vfmt = $this->formatCcpDuration((int) $data['vulnerableTime'], Carbon::now());
+            // Vulnerable time is a duration. When deployment is what it
+            // follows, the window opens as deployment ends, so it can be
+            // pinned to the clock; otherwise the length is all we have.
+            $vfmt  = $this->formatCcpDuration((int) $data['vulnerableTime'], Carbon::now());
+            $value = $vfmt['human'];
+            if ($deploymentEnds !== null) {
+                $closes = $deploymentEnds->copy()->addSeconds($vfmt['seconds']);
+                $value  = $deploymentEnds->format('H:i') . ' to ' . $closes->format('H:i') . " UTC\n*({$vfmt['human']})*";
+            }
             $fields[] = [
                 'name'   => "\u{1F6E1}\u{FE0F} Vulnerability Window",
-                'value'  => $vfmt['human'],
+                'value'  => $value,
                 'inline' => true,
             ];
         }
@@ -1498,6 +1833,14 @@ class StructureEventHandler
             'SkyhookOnline' => 'Skyhook Online',
         ];
 
+        // "Restored" only fits a structure that lost power. One that has
+        // just finished deploying is reaching full power for the first time.
+        $description = null;
+        if ($type === 'StructureWentHighPower' && $this->firstFullPower) {
+            $titleMap[$type] = 'Went into High Power';
+            $description = 'Full power for the first time since it was deployed: the Quantum Core is in and a service module is online.';
+        }
+
         $fields = [];
         $fields[] = ['name' => "\u{1F4CD} Location", 'value' => $meta['system'] ?? 'Unknown', 'inline' => true];
         $fields[] = ['name' => 'Structure Type', 'value' => $meta['type'] ?? 'Unknown', 'inline' => true];
@@ -1567,6 +1910,9 @@ class StructureEventHandler
             'footer' => ['text' => $this->buildFooterText($notification)],
             'timestamp' => Carbon::parse($notification->timestamp)->toIso8601String(),
         ];
+        if ($description !== null) {
+            $embed['description'] = $description;
+        }
 
         return [
             'content' => '**' . ($titleMap[$type] ?? $type) . '**',
@@ -2077,6 +2423,12 @@ class StructureEventHandler
      */
     private function computeTimerEndsAt($notification, array $data, ?int $structureId): ?string
     {
+        // Shield and armor timers: the same reading as the board row and the
+        // embed, which ignores a state_timer_end SeAT hasn't refreshed yet.
+        if (in_array($notification->type, ['StructureLostShields', 'SkyhookLostShields', 'StructureLostArmor'], true)) {
+            return $this->resolveReinforceTimerEnd($notification, $data, $structureId)?->toIso8601String();
+        }
+
         // Path 1: structure row's state_timer_end (most authoritative)
         if ($structureId !== null) {
             try {
@@ -2170,12 +2522,13 @@ class StructureEventHandler
     private function resolveStructureMeta(array $data): array
     {
         $meta = [
-            'name'          => null,
-            'type'          => null,
-            'system'        => null, // "Name (sec)" — kept for backward-compat with existing fields
-            'system_name'   => null, // raw system name (no security suffix)
-            'region_name'   => null, // for dotlan URL
-            'dotlan_url'    => null, // built dotlan map link
+            'name'            => null,
+            'type'            => null,
+            'system'          => null, // "Name (sec)" — kept for backward-compat with existing fields
+            'system_name'     => null, // raw system name (no security suffix)
+            'system_security' => null,
+            'region_name'     => null, // for dotlan URL
+            'dotlan_url'      => null, // built dotlan map link
         ];
 
         $sysId = $this->readSystemId($data);
@@ -2185,8 +2538,9 @@ class StructureEventHandler
                 ->select('itemName', 'security', 'regionID')
                 ->first();
             if ($system) {
-                $meta['system_name'] = $system->itemName;
-                $meta['system']      = $system->itemName . ' (' . number_format($system->security, 2) . ')';
+                $meta['system_name']     = $system->itemName;
+                $meta['system_security'] = $system->security;
+                $meta['system']          = $system->itemName . ' (' . number_format($system->security, 2) . ')';
 
                 if ($system->regionID) {
                     $regionName = DB::table('mapDenormalize')
@@ -2229,73 +2583,43 @@ class StructureEventHandler
     }
 
     /**
-     * Build a "Reinforce Timer Ends" field for attack-style notifications.
+     * Build a "Reinforce Timer Ends" field for attack-style notifications,
+     * timed by resolveReinforceTimerEnd() so the embed, the event and the
+     * board row agree.
      *
-     * Resolution order:
-     *   1. corporation_structures.state_timer_end — most authoritative (refreshed
-     *      from ESI every poll cycle, accurate even minutes after the notification)
-     *   2. notification timestamp + timeLeft from CCP YAML — fallback when the
-     *      structure isn't in our local DB
-     *
-     * Returns null if neither path yields a timer (e.g. StructureUnderAttack
-     * which doesn't carry timeLeft and structure isn't reinforced yet).
+     * Returns null when no timer can be found, and for attack types with no
+     * forward-looking timer (under attack, destroyed).
      */
     private function resolveReinforceTimerField($notification, array $data): ?array
     {
-        // Skip for events that don't have a forward-looking reinforce timer
         if (in_array($notification->type, ['StructureUnderAttack', 'SkyhookUnderAttack', 'StructureDestroyed', 'SkyhookDestroyed'], true)) {
             return null;
         }
 
-        // Prefer the authoritative state_timer_end on the structure row
-        if (!empty($data['structureID'])) {
-            $stateTimerEnd = DB::table('corporation_structures')
-                ->where('structure_id', $data['structureID'])
-                ->value('state_timer_end');
-            if ($stateTimerEnd) {
-                $absolute  = Carbon::parse($stateTimerEnd);
-                $now       = Carbon::now();
-                $remaining = $absolute->isPast()
-                    ? 'expired ' . $absolute->diffForHumans()
-                    : $absolute->diffForHumans($now, [
-                        'parts' => 2,
-                        'short' => false,
-                        'syntax' => \Carbon\CarbonInterface::DIFF_RELATIVE_TO_NOW,
-                    ]);
-
-                $label = match ($notification->type) {
-                    'StructureLostShields', 'SkyhookLostShields' => 'Armor Reinforce Ends',
-                    'StructureLostArmor'                         => 'Hull Reinforce Ends',
-                    default                                       => 'Reinforce Timer Ends',
-                };
-
-                return [
-                    'name'   => "\u{23F1} {$label}",
-                    'value'  => $absolute->format('Y-m-d H:i') . " UTC\n*({$remaining})*",
-                    'inline' => true,
-                ];
-            }
+        $absolute = $this->resolveReinforceTimerEnd($notification, $data, $this->readEntityId($data));
+        if ($absolute === null) {
+            return null;
         }
 
-        // Fallback: notification timestamp + timeLeft from CCP YAML
-        if (!empty($data['timeLeft']) && is_numeric($data['timeLeft']) && (int) $data['timeLeft'] > 0) {
-            $base = Carbon::parse($notification->timestamp);
-            $fmt  = $this->formatCcpDuration((int) $data['timeLeft'], $base);
+        $remaining = $absolute->isPast()
+            ? 'expired ' . $absolute->diffForHumans()
+            : $absolute->diffForHumans(Carbon::now(), [
+                'parts' => 2,
+                'short' => false,
+                'syntax' => \Carbon\CarbonInterface::DIFF_RELATIVE_TO_NOW,
+            ]);
 
-            $label = match ($notification->type) {
-                'StructureLostShields', 'SkyhookLostShields' => 'Armor Reinforce Ends',
-                'StructureLostArmor'                         => 'Hull Reinforce Ends',
-                default                                       => 'Reinforce Timer Ends',
-            };
+        $label = match ($notification->type) {
+            'StructureLostShields', 'SkyhookLostShields' => 'Armor Reinforce Ends',
+            'StructureLostArmor'                         => 'Hull Reinforce Ends',
+            default                                       => 'Reinforce Timer Ends',
+        };
 
-            return [
-                'name'   => "\u{23F1} {$label}",
-                'value'  => $fmt['iso'] . "\n*({$fmt['remaining']})*",
-                'inline' => true,
-            ];
-        }
-
-        return null;
+        return [
+            'name'   => "\u{23F1} {$label}",
+            'value'  => $absolute->format('Y-m-d H:i') . " UTC\n*({$remaining})*",
+            'inline' => true,
+        ];
     }
 
     /**
@@ -2326,9 +2650,12 @@ class StructureEventHandler
         if ($mins > 0 || empty($parts)) { $parts[] = "{$mins}m"; }
         $human = implode(' ', $parts);
 
-        // "Xd Yh remaining" — relative to NOW, not to the base timestamp
+        // "Xd Yh remaining" — relative to NOW, not to the base timestamp.
+        // A signed diff is measured from the receiver to the argument, so it
+        // has to run from now to the deadline; the other way round is
+        // negative for every future time and clamps to "0m remaining".
         $now            = Carbon::now();
-        $remainingSecs  = max(0, $absolute->diffInSeconds($now, false));
+        $remainingSecs  = (int) max(0, $now->diffInSeconds($absolute, false));
         $remD = intdiv($remainingSecs, 86400);
         $remH = intdiv($remainingSecs % 86400, 3600);
         $remM = intdiv($remainingSecs % 3600, 60);
@@ -2377,6 +2704,9 @@ class StructureEventHandler
         if (in_array($type, self::SOVEREIGNTY_TYPES)) {
             return 'sovereignty';
         }
+        if (in_array($type, self::CORE_STAGE_TYPES)) {
+            return 'core';
+        }
         return 'unknown';
     }
 
@@ -2386,7 +2716,12 @@ class StructureEventHandler
             return $payload;
         }
 
-        if ($category !== 'attack' && $category !== 'fuel') {
+        // Lifecycle alerts (anchoring, unanchoring, ownership) are informational
+        // and never ping. Every other category does, including sovereignty and
+        // services offline, which were split out of the attack and fuel
+        // categories without being added here, so their roles went silent.
+        // NotificationCategory::MENTION_RULES has to agree with this.
+        if ($category === 'lifecycle') {
             return $payload;
         }
 

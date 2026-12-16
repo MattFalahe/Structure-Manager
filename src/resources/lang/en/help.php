@@ -6,6 +6,7 @@ return [
     'search_placeholder' => 'Search documentation...',
     'overview' => 'Overview',
     'getting_started' => 'Getting Started',
+    'plugins' => 'Plugins & Ecosystem',
     'features' => 'Features',
     'fuel_mechanics' => 'Fuel Mechanics',
     'metenox_drills' => 'Metenox Drills',
@@ -36,6 +37,11 @@ return [
         <li>🔧 Contributing code improvements</li>
         <li>🌟 Share with other SeAT users</li>
     </ul>',
+    'partner_title' => 'Support my work',
+    'partner_desc' => 'I\'m an EVE Online Partner. Structure Manager is free and stays free, but if you want to support my work on it and the other plugins, enter my creator code at checkout when you buy something in the <a href="https://store.eveonline.com/" target="_blank" rel="noopener">EVE Online store</a>. It costs you nothing extra.',
+    'partner_copy' => 'Copy',
+    'partner_copied' => 'Copied',
+    'partner_case' => 'Capitals or not, either works.',
 
     // v2.0.0 — The Ecosystem Era (2026-05-12)
     // This is the public canonical release that supersedes the internal
@@ -192,9 +198,31 @@ return [
     // it without reading the changelog. Entries live for the current major and
     // are cleared when the next What's New is written. CHANGELOG.MD stays the
     // complete record; this is the curated delta.
-    'recent_changes_title' => 'In this update (2.0.4)',
-    'recent_changes_intro' => 'The changes from this release that you will actually see on screen. <a href="https://github.com/MattFalahe/Structure-Manager/blob/main/CHANGELOG.MD" target="_blank" rel="noopener">The changelog</a> has the complete record.',
-    'recent_changes_list' => '<ul>
+    'recent_changes_title' => 'Recent updates',
+    'recent_changes_intro' => 'The changes from recent releases that you will actually see on screen, newest first. <a href="https://github.com/MattFalahe/Structure-Manager/blob/main/CHANGELOG.MD" target="_blank" rel="noopener">The changelog</a> has the complete record.',
+    'recent_changes_list' => '<p><strong>2.0.5</strong> <span class="release-name">The Ecosystem Era: Changing Hands</span></p>
+    <ul>
+        <li><strong>Other plugins can be held to your Structure Board permissions.</strong> With Manager Core installed, every board timer goes out on the event bus and SeAT Broadcast lists it on its FC Opportunities board. It honours the corporation and role gate on each timer, but it gates its own page with its own permission, so an FC who cannot open the Structure Board here could still read its timers there. A new switch under <strong>Settings &gt; Structure Board</strong> sends the requirement out with each timer: with it on, a plugin showing one of your timers checks the viewer holds <strong>View Structure Board</strong>, plus <strong>View Sensitive Timers</strong> on an anchoring or unanchoring timer. It is off by default, because switching it on can empty an FC\'s board elsewhere, so give the role your FCs are in View Structure Board first and then switch it on. Nothing about this plugin\'s own pages changes either way, and it takes effect in SeAT Broadcast 2.0.2 and later.</li>
+        <li><strong>You choose which events are sensitive, and the board asks you to.</strong> <strong>View Sensitive Timers</strong> has been in the role editor since v2.0.0 and gated nothing. It works now, and what counts as sensitive is yours to set under <strong>Settings &gt; Structure Board</strong>: a list of every board event with a line on what each one gives away, so you can judge it. A ticked event shows only to holders of that permission, to anyone matching the role set on an individual timer, and to board admins. Until you save a decision nothing is treated as sensitive and the board behaves exactly as it did before, and admins see a reminder on the Structure Board asking them to decide. The boxes start on my recommendation, the deployment and removal events, and saving an empty list is a perfectly good answer. Your choice is also what other plugins are held to when the switch above is on.</li>
+        <li><strong>The plugin tells you when it needs something.</strong> A new <strong>Plugin Health</strong> notification category, in a group of its own in the Notifications panel, carries what this install is waiting on and anything that cannot reach Discord: an enabled category bound to no webhook, no webhook at all, pre-timer reminders switched on without Manager Core. It goes out when the list changes and then weekly while anything is still outstanding, so it is never a daily drip, and it sends an all-clear once everything is dealt with. Nothing is auto-bound, so bind it in the Notifications panel to receive it. <code>docker exec -it seat-docker-front-1 php artisan structure-manager:plugin-health --show</code> prints the same list without sending anything.</li>
+        <li><strong>New structures are followed until they come online.</strong> The Structure Board shows each stage of a deployment as it happens: the first vulnerable window, the anchoring timer, the wait for the Quantum Core, and onlining. The wait counts up and stays on the board until the core is in. A new <code>events.quantum_core</code> category alerts when the wait begins, naming the core the structure needs, and reminds every 30 minutes while it lasts. It is not bound to a webhook, so bind it in the Notifications panel to receive these. The interval is under Settings, Structure Events.</li>
+        <li><strong>A binding can now say "no ping".</strong> Set its role to <code>none</code> with the <i class="fas fa-bell-slash"></i> button, and it mentions no one even when the category or the webhook has a role. A blank binding still falls back to them. <strong>Magmatic Gas works</strong> as well: a Metenox whose gas runs out first alerts there once it is bound, and under Fuel until then, as before.</li>
+        <li><strong>Roles on Sovereignty and Services Offline now ping.</strong> A role set on either was silently ignored before. If one reaches them, including a webhook\'s legacy role, expect a ping for every sov event, entosis captures included. The Routing Map shows the role each binding resolves to, and now also says when each category actually pings. Cyno reagent alerts go out when the status changes instead of every ten minutes.</li>
+        <li><strong>Anchoring and full power alerts read correctly.</strong> Anchoring Started showed "0m remaining" whatever the real time left, and called the deployment phase "Anchoring Completes". It now shows the time left and labels it Deployment Ends. The first full power after a deployment reads Went into High Power instead of High Power Restored, and elapsed timers on the board now fade as they were meant to.</li>
+        <li><strong>Mining Manager hears about low fuel on every refinery.</strong> Other plugins were only told a structure was low on fuel when Structure Manager sent its own fuel alert, so a refinery with no fuel webhook bound never raised Mining Manager\'s Extraction at Risk. They are now told each time a structure drops below 7 days of fuel, whatever is bound here. A refinery that is already low with an extraction running can raise one straight after you upgrade.</li>
+        <li><strong>Fuel history stops skipping hours, and a Metenox stops alerting on a bay that only looks empty.</strong> Recent Fuel Records and the consumption chart get a row every hour, where about one in four used to be missing. A Metenox whose fuel and gas both read 0 while SeAT still gives it more than 12 hours of fuel is skipped instead of raising a CRITICAL. SeAT loses a fuel bay\'s rows for a while when it refreshes a corporation from several Director tokens at once, and that is what the empty reading was.</li>
+        <li><strong>A structure that has run out of fuel says so.</strong> Its detail page showed the time since it ran dry as fuel still remaining, in green once it had been dry two weeks. It now shows <strong>Out of fuel for 3d 2h</strong> in red, and its fuel history records the moment it ran dry once rather than the same reading every hour.</li>
+        <li><strong>A tenant\'s fuel stops coming and going in your reserves.</strong> When another corporation rents an office in one of your structures, its fuel was counted under your corporation and then written off as moved out, so that structure\'s reserves rose and fell every hour. Each corporation\'s fuel now stays under that corporation, so the tenant\'s also shows among its own external reserves. The first run after upgrading records one last move out for each of those hangars.</li>
+        <li><strong>A cyno module that runs out of reagent now alerts.</strong> A Pharolux at 0 Liquid Ozone or a Tenebrex at 0 Strontium never alerted while its structure had more than 12 hours of fuel. It now alerts once the 0 has lasted 90 minutes, long enough for SeAT to put back rows it lost in a refresh.</li>
+        <li><strong>Sov hub reminders say what they are about.</strong> A pre-timer reminder for a sovereignty hub was titled Unknown Structure, because SeAT keeps no name for one. It now names the kind of structure and the system it is in. Diagnostics also stops showing the <code>seat_native</code> and <code>off</code> detection modes as errors.</li>
+        <li><strong>Handing a structure to another corporation no longer reports it destroyed.</strong> A structure that left SeAT\'s list was taken as a kill whenever it was last seen healthy, so a transfer raised a destroyed alert about 30 minutes later, and Mining Manager posted Moon Chunk Destroyed for a refinery with an extraction running. A structure with an Ownership Transferred row on the Structure Board is now recorded as transferred.</li>
+        <li><strong>Reinforce timers stay on the Structure Board until the fight.</strong> A shield or armor timer whose notification arrived before SeAT refreshed the structure showed the notification\'s time, was aged off the board a few hours later, and sent none of its reminders. It now shows the real timer from the start, and a timer already affected is corrected and put back on the board once SeAT has the real time.</li>
+        <li><strong>Other plugins hear when a structure changes hands.</strong> With Manager Core installed, an Ownership Transferred notification goes out as <code>structure.alert.transferred</code>, once per transfer, with the old and new owner and the time. From its 3.0.2, Mining Manager uses it to close the extractions on a refinery you handed over and to tax the mining done there up to the transfer.</li>
+        <li><strong>The Help search looks through every section</strong>, not only the one that is open, and What\'s New and these Recent updates can be read on a light SeAT theme.</li>
+        <li><strong>Help shows which plugins this server has.</strong> <span class="sm-new-badge">New</span> A new <a href="#plugins" data-goto="plugins">Plugins &amp; Ecosystem</a> page lists every plugin Structure Manager works with and whether each one is installed, and Key Features on this page ends with a box for each feature that needs another plugin, red or yellow while that plugin is missing.</li>
+    </ul>
+    <p><strong>2.0.4</strong></p>
+    <ul>
         <li><strong>Faction and officer towers now show less fuel time than before, by 11 to 25%.</strong> The faction discount was being applied twice, once by the game data which already has it and again by the plugin, so an officer Large was calculated at 25.6 blocks an hour against a real 32. Understating the burn overstated how long the tower would last. The figure you see now matches the in-game Control Tower Manager. Tech 1 towers were never affected. A tower that alerts right after upgrading was already past your threshold and the old arithmetic was hiding it. The same correction moved the weekly and monthly requirements on Critical Alerts and the POS fuel costs in Fuel Economics, both of which were a fifth under.</li>
         <li><strong>Fuel and strontium now count whole cycles.</strong> A tower draws a complete cycle or nothing, so a remainder too small to buy the next one is stranded and no longer counts as part of an hour. 184 blocks at 16 per cycle is 11 hours with 8 left over, which is what the client shows. For strontium this also restores an alert: 1300 units at 200 per cycle used to read 6.5 hours and clear a 6 hour critical threshold, when the real figure is 6 and critical.</li>
         <li><strong>Two POS alert categories need a webhook bound before they will reach you.</strong> <code>pos.lifecycle</code> has existed since v2 but nothing ever published to it, so anything bound to it received silence. It works now, and a tower entering reinforced raises a critical alert with a role mention. <code>pos.attack</code> is new, driven by the in-game notification rather than by polling, and it is the only alert that arrives while the attack is still happening. Neither is auto-bound. Bind them in the Notifications panel.</li>
@@ -357,7 +385,7 @@ return [
     'pos_features_desc' => '<ul>
         <li><strong>Multi-Resource Tracking:</strong> Monitors fuel blocks, strontium clathrates, and starbase charters (in high-sec)</li>
         <li><strong>Smart Security Detection:</strong> Automatically detects system security level and enables charter tracking for high-sec</li>
-        <li><strong>Tower Size Support:</strong> Accurate consumption rates for Small (10/hr), Medium (20/hr), and Large (40/hr) towers</li>
+        <li><strong>Tower Size Support:</strong> Accurate consumption rates for Small (10/hr), Medium (20/hr), and Large (40/hr) towers, with faction towers at 10% less and officer towers at 20% less</li>
         <li><strong>Limiting Factor Detection:</strong> Identifies which resource (fuel, strontium, or charters) will run out first</li>
         <li><strong>Real-Time Fuel Tracking:</strong> Automated tracking every 10 minutes for fresh data</li>
         <li><strong>Daily Consumption Analysis:</strong> In-depth analysis runs daily at 01:00 AM</li>
@@ -368,7 +396,7 @@ return [
     
     'pos_resources' => 'POS Resource Types',
     'pos_fuel_blocks_title' => 'Fuel Blocks',
-    'pos_fuel_blocks_desc' => 'Primary power source consumed based on tower size. Critical threshold: 7 days remaining. Warning threshold: 14 days remaining.',
+    'pos_fuel_blocks_desc' => 'Primary power source. How much a tower burns depends on its size, and faction and officer towers burn less than tech 1 ones. Critical threshold: 7 days remaining. Warning threshold: 14 days remaining.',
     
     'pos_strontium_title' => 'Strontium Clathrates',
     'pos_strontium_desc' => 'Defensive resource used during reinforcement. Only consumed when tower is reinforced. Critical threshold: 6 hours. Warning threshold: 12 hours.',
@@ -481,6 +509,7 @@ return [
         <li><strong>L3 (Webhook legacy role):</strong> the <code>role_mention</code> column on the webhook itself, carried over from the original release for backward compatibility</li>
         <li>No mention if all three tiers are empty</li>
     </ol>
+    <p>Leaving a tier blank passes the decision down to the next one, so a blank binding still pings the webhook\'s legacy role. To stop that, set the binding or the category to <code>none</code> with the <i class="fas fa-bell-slash"></i> button beside the field. <code>none</code> wins its tier like a role does and mentions no one.</p>
     <p>The <strong>Routing Map</strong> tab in Settings shows the resolved tier (L1 / L2 / L3) for every category-to-webhook binding at a glance. Role-mention inputs also translate raw Discord role IDs into readable role names when a Discord role source is installed.</p>',
     'v31_role_picker_title' => 'Discord Role Picker',
     'v31_role_picker_desc' => 'When one or more Discord role sources are detected on your SeAT install, the Notifications page shows a role picker button next to every role-mention input. Clicking it opens a searchable dropdown populated from every installed source, deduplicated by Discord role ID and tagged with a source badge.',
@@ -498,12 +527,12 @@ return [
             <li>Picking a role stores the exact mention string from the source — if a source is uninstalled later, previously-picked roles keep working because the string is static</li>
         </ul>',
     'v31_category_list_title' => 'Shipped Categories (seeded on install)',
-    'v31_category_list_desc' => 'v2 ships with 19 categories across three namespaces (upwell / events / pos). The eight listed below are the core set covering Upwell fuel, structure events, and POS legacy alerts. The remaining ten (cyno_reagents, services_offline, sovereignty, the six pre_timer_* reminders, and attacker_threat_intel) are documented in the dedicated feature sections of this help page. No webhooks are auto-bound on install — operator explicitly binds each category via the Notifications panel.',
+    'v31_category_list_desc' => 'v2 has 20 categories across three namespaces (upwell / events / pos). The eight listed below are the core set covering Upwell fuel, structure events, and POS legacy alerts. The remaining twelve (cyno_reagents, services_offline, sovereignty, quantum_core, the six pre_timer_* reminders, attacker_threat_intel and pos.attack) are documented in the dedicated feature sections of this help page. No webhooks are auto-bound on install; the operator binds each category in the Notifications panel.',
     'v31_category_list' => '<table style="width:100%; border-collapse:collapse;">
         <thead><tr><th style="text-align:left; padding:6px; border-bottom:1px solid #454d55;">Namespace</th><th style="text-align:left; padding:6px; border-bottom:1px solid #454d55;">Category</th><th style="text-align:left; padding:6px; border-bottom:1px solid #454d55;">What triggers it</th></tr></thead>
         <tbody>
             <tr><td style="padding:6px;">upwell</td><td style="padding:6px;"><code>fuel</code></td><td style="padding:6px;">Upwell fuel bay below warning/critical/1h thresholds</td></tr>
-            <tr><td style="padding:6px;">upwell</td><td style="padding:6px;"><code>magmatic_gas</code></td><td style="padding:6px;">Metenox gas supply below thresholds</td></tr>
+            <tr><td style="padding:6px;">upwell</td><td style="padding:6px;"><code>magmatic_gas</code></td><td style="padding:6px;">Metenox fuel alerts where the gas runs out before the fuel blocks. While nothing is bound here they go to <code>upwell.fuel</code></td></tr>
             <tr><td style="padding:6px;">events</td><td style="padding:6px;"><code>structure_attack</code></td><td style="padding:6px;">UnderAttack, LostShields, LostArmor, Destroyed, Skyhook variants</td></tr>
             <tr><td style="padding:6px;">events</td><td style="padding:6px;"><code>structure_lifecycle</code></td><td style="padding:6px;">Anchoring, unanchoring, ownership transferred, skyhook deployed</td></tr>
             <tr><td style="padding:6px;">events</td><td style="padding:6px;"><code>structure_fuel_events</code></td><td style="padding:6px;">Low power, high power restored, services offline, CCP fuel alerts</td></tr>
@@ -566,12 +595,13 @@ docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-com
     'mc_ecosystem_title' => 'The Broader Ecosystem',
     'mc_ecosystem_desc' => 'Manager Core is designed to serve multiple plugins, not just Structure Manager. Each plugin that integrates contributes different capabilities to the shared bus:',
     'mc_ecosystem_list' => '<ul>
-        <li><strong>Structure Manager</strong> &mdash; publishes the <code>structure.alert.*</code> event family (shield_reinforced, armor_reinforced, hull_reinforced, destroyed, destroyed_confirmed, fuel_critical, fuel_recovered, anchoring_started, sov_reinforced, entosis_in_progress) and the <code>structure_manager.timer.*</code> family (created, updated, dismissed, elapsed, upcoming_24h, upcoming_1h, recovered). Registers an ESI notification handler on Manager Core\'s shared fast-poll. Consumes MC pricing for the Fuel Economics page.</li>
-        <li><strong>Mining Manager</strong> &mdash; already integrated. Subscribes to <code>structure.alert.*</code> for extraction-at-risk alerts when a moon-mining refinery enters reinforce. Publishes its own <code>mining.*</code> event family (taxes, theft, jackpots, sessions, events). Uses MC\'s pricing service and the shared director key holder pool.</li>
-        <li><strong>SeAT Broadcast [<code>seat-discord-pings</code>]</strong> &mdash; already integrated with Manager Core\'s EventBus. A planned calendar build will consume SM\'s tactical-planning events to render a fleet-coverage calendar with configurable pre-timer reminder pings (24h / 2h / 30min before reinforce / anchoring timers).</li>
+        <li><strong>Structure Manager</strong> &mdash; publishes the <code>structure.alert.*</code> event family (shield_reinforced, armor_reinforced, hull_reinforced, destroyed, destroyed_confirmed, fuel_critical, fuel_recovered, anchoring_started, sov_reinforced, entosis_in_progress, transferred) and the <code>structure_manager.timer.*</code> family (created, updated, dismissed, elapsed, upcoming_24h, upcoming_6h, upcoming_1h, recovered). Answers <code>compliance.getForCorporation</code> and <code>fuel.estimate</code> through the Plugin Bridge. Registers an ESI notification handler on Manager Core\'s shared fast-poll. Consumes MC pricing for the Fuel Economics page.</li>
+        <li><strong>Mining Manager</strong> &mdash; already integrated. Subscribes to <code>structure.alert.*</code> for extraction-at-risk alerts when a moon-mining refinery runs low on fuel or enters reinforce, and from Mining Manager 3.0.2 to close a pull on a refinery you hand to another corporation. Publishes its own <code>mining.*</code> event family (taxes, theft, jackpots, sessions, events). Uses MC\'s pricing service and the shared director key holder pool. Its Extraction Simulator prices refinery and Metenox fuel through Structure Manager (<code>structure-manager:fuel.estimate</code>), at the Fuel Economics page\'s prices.</li>
+        <li><strong>SeAT Broadcast [<code>seat-discord-pings</code>]</strong> &mdash; subscribes to <code>structure_manager.timer.*</code> and lists every Structure Board timer on its FC Opportunities board, with reminders before each one to the webhooks you flag there. From SeAT Broadcast 2.0.2 it can be held to your Structure Board permissions (Settings, Structure Board).</li>
         <li><strong>Corp Wallet Manager</strong> &mdash; integrated with Manager Core. Publishes <code>wallet.*</code> events for cross-plugin reactions (Mining Manager uses these for invoice payment matching).</li>
-        <li><strong>HR Manager</strong> &mdash; integrated with Manager Core for cross-plugin member-lifecycle events. Used with Corp Wallet Manager for onboarding and accounting workflows.</li>
+        <li><strong>HR Manager</strong> &mdash; integrated with Manager Core for cross-plugin member-lifecycle events. Reads <code>compliance.getForCorporation</code> for the structure compliance on its Corp Health.</li>
     </ul>
+    <p style="margin-top:8px;">Plugins &amp; Ecosystem shows which of these this server has, and what each adds here.</p>
     <p style="margin-top:8px;">You don\'t need to install every plugin to benefit from Manager Core. Even for a solo Structure Manager install, MC gives you the ESI fast-poll. As you add more plugins, the event bus value multiplies.</p>',
 
     // Fuel Economics page (requires Manager Core for pricing)
@@ -591,8 +621,8 @@ docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-com
     </ul>',
 
     'economics_pricing_title' => 'How pricing works',
-    'economics_pricing_html' => '<p>Manager Core\'s PricingService is the source of all ISK values. SM registers a pricing preference at boot (default: <strong>Jita SELL</strong>) and subscribes the 12 fuel-related typeIDs to MC\'s price-refresh system. MC fetches prices from ESI on its own schedule and caches them.</p>
-    <p>You can override the market and price type per plugin in
+    'economics_pricing_html' => '<p>Manager Core\'s PricingService is the source of all ISK values. SM registers a pricing preference at boot (default: <strong>Jita SELL</strong>) and subscribes the 12 fuel-related typeIDs to MC\'s price-refresh system. MC refreshes prices on its own schedule, each market from the price provider set for it in MC, such as ESI\'s market orders or an appraisal service, and caches them.</p>
+    <p>You can override the market, the price type and the provider per plugin in
         <a href="{{ url(\'manager-core/pricing-preferences\') }}"><strong>Manager Core &rsaquo; Pricing Preferences</strong></a>.
         Available markets default to Jita / Amarr / Dodixie / Hek / Rens. Available price types: SELL (cheapest sell order, what you pay) / BUY (highest buy order, what you get when selling) / AVG (midpoint).</p>
     <p><strong>Nullsec / lowsec operators:</strong> Manager Core supports adding custom citadel markets via <a href="{{ url(\'manager-core/markets\') }}"><strong>Manager Core &rsaquo; Markets</strong></a>. Point an authenticated character (with <code>esi-markets.structure_markets.v1</code> scope + docking access) at your alliance\'s local citadel and the Fuel Economics page will price fuel at that market instead. Useful when your structures are far from the canonical hubs and your alliance trades fuel at a local citadel hub. See MC\'s Pricing > Custom Markets section for full setup.</p>
@@ -622,7 +652,7 @@ next row:  created_at = day 15
     'economics_settings_title' => 'Settings &rsaquo; Economics tab',
     'economics_settings_html' => '<p>SM Settings has a dedicated Economics tab with two main controls:</p>
     <ul>
-        <li><strong>Mode dropdown:</strong> Auto (default - register with MC at boot, show page in sidebar) or Disabled (skip registration, hide the page even though MC is installed). Useful for operators who want to keep MC installed for ESI fast-poll only and not consume pricing.</li>
+        <li><strong>Mode dropdown:</strong> Auto (default - register with MC at boot, show page in sidebar) or Disabled (skip registration, hide the page even though MC is installed). Useful for operators who want to keep MC installed for ESI fast-poll only and not consume pricing. Disabled also leaves fuel unpriced for other plugins, so Mining Manager\'s Extraction Simulator shows fuel amounts without ISK.</li>
         <li><strong>Re-register now button:</strong> manually fires the boot-time registration call inside the user-request lifecycle. Use this when the diagnostic page reports "MC pricing reachable but Structure Manager has not registered a preference yet" - the registration is guaranteed to land. Idempotent: re-clicking is harmless.</li>
     </ul>
     <p>When MC is not installed, the same tab shows install instructions instead of the controls.</p>',
@@ -1122,9 +1152,16 @@ docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-com
                 <tr>
                     <td style="padding:6px 10px;"><code>structure.alert.anchoring_started</code></td>
                     <td style="padding:6px 10px;">StructureAnchoring, AllAnchoringMsg</td>
-                    <td style="padding:6px 10px;">Anchor completion (~24h)</td>
+                    <td style="padding:6px 10px;">Your own drop: the end of deployment, about 15 minutes in, when its first vulnerable window opens (the end of anchoring instead if SeAT already lists the structure). Another corporation anchoring: whatever time EVE\'s message carries.</td>
                     <td style="padding:6px 10px;"><span class="badge badge-warning">warning</span></td>
-                    <td style="padding:6px 10px;">Contest anchor before completion</td>
+                    <td style="padding:6px 10px;">Cover your own drop\'s vulnerable window; contest a hostile anchor before it completes</td>
+                </tr>
+                <tr>
+                    <td style="padding:6px 10px;"><code>structure.alert.transferred</code> <span class="sm-new-badge">New</span></td>
+                    <td style="padding:6px 10px;">OwnershipTransferred, once per transfer however many directors got it</td>
+                    <td style="padding:6px 10px;">null (carries <code>transferred_at</code>, the old and new owner and the director who made it)</td>
+                    <td style="padding:6px 10px;"><span class="badge badge-success">info</span></td>
+                    <td style="padding:6px 10px;">Stop planning around a structure that is no longer yours</td>
                 </tr>
                 <tr>
                     <td style="padding:6px 10px;"><code>structure.alert.sov_reinforced</code></td>
@@ -1142,14 +1179,14 @@ docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-com
                 </tr>
                 <tr>
                     <td style="padding:6px 10px;"><code>structure.alert.fuel_critical</code></td>
-                    <td style="padding:6px 10px;">(SM fuel poll detecting low fuel)</td>
+                    <td style="padding:6px 10px;">SM\'s fuel poll, once each time a structure drops below 7 days of fuel, whether or not a fuel webhook is bound</td>
                     <td style="padding:6px 10px;">Fuel exhaustion time</td>
                     <td style="padding:6px 10px;"><span class="badge badge-danger">critical</span></td>
                     <td style="padding:6px 10px;">Schedule refuel run</td>
                 </tr>
                 <tr>
                     <td style="padding:6px 10px;"><code>structure.alert.fuel_recovered</code></td>
-                    <td style="padding:6px 10px;">(SM fuel poll detecting refill)</td>
+                    <td style="padding:6px 10px;">SM\'s fuel poll, once a structure that sent <code>fuel_critical</code> is refuelled to 14 days or more</td>
                     <td style="padding:6px 10px;">null</td>
                     <td style="padding:6px 10px;"><span class="badge badge-success">info</span></td>
                     <td style="padding:6px 10px;">Clear calendar; cancel reminders</td>
@@ -1567,7 +1604,7 @@ Webhook #3:
         <ol>
             <li>Add your webhook URL(s) in <code>Settings &gt; POS Notifications &gt; Webhook Configuration</code></li>
             <li>Go to <code>Structure Manager &gt; Notifications</code></li>
-            <li>Enable the <code>upwell.fuel</code> category (and <code>upwell.magmatic_gas</code> for Metenox gas alerts)</li>
+            <li>Enable the <code>upwell.fuel</code> category. Metenox alerts where the gas runs out first go to <code>upwell.magmatic_gas</code> if you bind it, and to <code>upwell.fuel</code> if you do not</li>
             <li>Bind the webhook(s) you want to receive Upwell alerts</li>
             <li>Set a default role mention on the category, or per-binding for fine control</li>
         </ol>',
@@ -1635,6 +1672,18 @@ Active Services: 4 service(s) online
 Weekly Requirement: 6,720 blocks
 
 SeAT Structure Manager | Structure ID: 1042938412345</pre>',
+
+    'upwell_deployment_title' => 'New Structures and the Quantum Core',
+    'upwell_deployment_desc' => '<p>A newly deployed structure goes through several stages before it is online, and the Structure Board shows each one as it happens:</p>
+    <ul>
+        <li><strong>Anchoring Started:</strong> the deployment phase, about 15 minutes, counting down to the first vulnerable window. The window itself is noted on the row.</li>
+        <li><strong>Anchoring:</strong> counting down to the Quantum Core stage on EVE\'s own anchoring timer.</li>
+        <li><strong>Awaiting Quantum Core:</strong> anchoring is over and the structure needs its core. It stays vulnerable until the core goes in, so this row counts up, never ages off the board, and comes back if dismissed while the structure is still waiting.</li>
+        <li><strong>Onlining:</strong> the core is in and the last 15 minute vulnerable window is running.</li>
+    </ul>
+    <p>When anchoring ends, EVE sends a notification called <code>StructureOnline</code>, even though the structure is not online yet. Structure Manager turns it into an <strong>Awaiting Quantum Core</strong> alert naming the exact core the structure needs, and sends a <strong>reminder</strong> every 30 minutes while it waits. Both go to the <code>events.quantum_core</code> category, which is not bound to a webhook by default. Bind it in the Notifications panel, with a role if you want the ping. The reminder interval is under Settings, Structure Events.</p>
+    <p>EVE sends nothing when a core is installed. The first sign is the structure reaching full power, once onlining has finished and a service module is online, or SeAT showing it onlining. A core installed straight away takes around 25 minutes to be confirmed that way, which is why the default interval is 30. A shorter one can send a reminder after the core is already in.</p>
+    <p>The first full power after a deployment is reported as <strong>Went into High Power</strong>. <strong>High Power Restored</strong> is kept for a structure that lost power and got it back.</p>',
 
     // Pages Guide
     'pages_intro' => 'Structure Manager consists of several pages, each designed for a specific aspect of structure and fuel management. They are listed below in the same order they appear in the sidebar.',
@@ -1733,6 +1782,7 @@ SeAT Structure Manager | Structure ID: 1042938412345</pre>',
     'command_board_page_desc' => '<ul>
         <li><strong>Timer board:</strong> Central view of every active structure timer — reinforcement timers, anchoring timers, and admin-created manual ops</li>
         <li><strong>Auto-population:</strong> ESI structure events (shield / armor reinforced, anchoring) create board entries automatically</li>
+        <li><strong>New structures, start to finish:</strong> A structure you deploy is followed through deployment, the anchoring timer and the wait for its Quantum Core until it is online. The wait counts up and stays on the board until the core is in</li>
         <li><strong>Live countdowns:</strong> Countdown to each timer\'s exit, grouped and sorted by urgency</li>
         <li><strong>Manual ops:</strong> Admins can add hostile / defensive operation timers directly to the board, with a target structure type and notes</li>
         <li><strong>Auto-cleanup:</strong> Elapsed and resolved timers are pruned automatically so the board stays current</li>
@@ -1859,7 +1909,7 @@ php artisan structure-manager:cleanup-history --days=30 --pos-days=30</code></pr
 
     'pos_fuel_types_title' => 'POS Fuel Types',
     'pos_fuel_types_desc' => 'POSes require different resources depending on configuration and location:',
-    'pos_fuel_blocks' => '<strong>Fuel Blocks:</strong> Standard fuel consumed at variable rates based on tower size (Small: 10/hour, Medium: 20/hour, Large: 40/hour). Required for all POS operations.',
+    'pos_fuel_blocks' => '<strong>Fuel Blocks:</strong> Standard fuel consumed at variable rates based on tower size (Small: 10/hour, Medium: 20/hour, Large: 40/hour for tech 1 towers, 10% less for faction ones and 20% less for officer ones). Required for all POS operations.',
     'pos_strontium' => '<strong>Strontium Clathrates:</strong> Used exclusively for reinforcement mode. Consumption rate varies by tower size (Small: 100/hour, Medium: 200/hour, Large: 400/hour). Not consumed during normal operations.',
     'pos_charters' => '<strong>Starbase Charters:</strong> Required ONLY for POSes in High Security space. Consumed at 1 charter per hour regardless of tower size. Not required in null-sec, low-sec, or NPC null-sec.',
 
@@ -2002,13 +2052,26 @@ php artisan structure-manager:create-test-poses --cleanup</code></pre>',
     'track_structure_presence_desc' => 'Destruction-detection medium-confidence path. Tracks corporation_structures membership over time so structures that vanish for 3+ polls (~30 min absent) can be classified as destroyed / likely_transferred / bulk_vanished. The high-confidence path (CCP StructureDestroyed notification) fires from StructureEventHandler regardless of whether MC is installed; this medium-confidence path is the safety net for cases where the notification was missed.',
     'track_structure_presence_cron' => 'Cron: <code>*/10 * * * *</code> (every 10 minutes). Three consecutive absences = classified as gone.',
 
+    'track_deployments_title' => 'track-deployments',
+    'track_deployments_desc' => 'Follows newly deployed Upwell structures through anchoring and the Quantum Core stage on the Structure Board, from SeAT\'s own structure data, and sends the Quantum Core reminders. Works with or without Manager Core. With it, the <code>StructureOnline</code> notification makes the core stage show within minutes of anchoring ending.',
+    'structure_board_settings_title' => 'Structure Board',
+    'structure_board_settings_desc' => '<p><strong>Which events are sensitive.</strong> Every board event is listed with a line on what it gives away, and you tick the ones your corporation treats as secret. A ticked event shows only to holders of <strong>View Sensitive Timers</strong>, to anyone matching the role set on that timer, and to board admins. The list has its own save button, apart from the rest of the page, so saving another setting never decides it for you.</p>
+    <p>Nothing is sensitive until an admin saves the list, and until then admins see a reminder on the Structure Board. Saving an empty list is a real answer and clears it. The boxes start ticked on the deployment and removal events, which is only a recommendation.</p>
+    <p><strong>Require Structure Manager permissions in other plugins.</strong> With Manager Core installed, every board timer reaches SeAT Broadcast\'s FC Opportunities board. Switched on, a plugin showing a timer holds its viewer to <strong>View Structure Board</strong>, plus <strong>View Sensitive Timers</strong> on an event you marked sensitive. It is off by default, because it can take rows off an FC\'s board there: give your FCs\' SeAT role View Structure Board first. It takes effect in SeAT Broadcast 2.0.2 and later, and changes nothing on this plugin\'s own pages.</p>',
+
+    'plugin_health_cmd_title' => 'plugin-health',
+    'plugin_health_cmd_desc' => 'Works out what this install still needs configuring, and anything that cannot reach Discord: the sensitive events still to decide, no webhook at all, an enabled category bound to no webhook, pre-timer reminders switched on without Manager Core. It sends the list to the <code>plugin.health</code> category when the list has changed, then weekly while anything is outstanding, and once more when everything is dealt with. <code>--show</code> prints the list here and sends nothing; <code>--force</code> sends it even when nothing has changed.',
+    'plugin_health_cmd_cron' => 'Cron: <code>17 4 * * *</code> (daily). Nothing reaches Discord until a webhook is bound to Plugin Health in the Notifications panel.',
+
+    'track_deployments_cron' =>'Cron: <code>*/5 * * * *</code> (every 5 minutes). A reminder can go out up to one run after it falls due.',
+
     'publish_timer_schedule_events_title' => 'publish-timer-schedule-events',
     'publish_timer_schedule_events_desc' => 'Cross-plugin timer-lifecycle event publisher. Fires <code>structure_manager.timer.upcoming_24h</code>, <code>.upcoming_1h</code>, and <code>.elapsed</code> events on Manager Core\'s EventBus for each tracked timer that crosses a threshold. Consumed by SeAT Broadcast (when its calendar feature lands) and any future fleet-planning subscriber.',
     'publish_timer_schedule_events_cron' => 'Cron: <code>*/5 * * * *</code> (every 5 minutes). Without this command running, the Family B timer.* events never fire even though the Family A alert.* events still do.',
 
     'prune_structure_board_timers_title' => 'prune-structure-board-timers',
-    'prune_structure_board_timers_desc' => 'Daily housekeeping. Deletes old dismissed Structure Board timer rows so the table does not grow unbounded. Without this scheduled, dismissed rows accumulate forever.',
-    'prune_structure_board_timers_cron' => 'Cron: <code>0 4 * * *</code> (daily at 04:00 UTC).',
+    'prune_structure_board_timers_desc' => 'Structure Board housekeeping. Dismisses under-attack and entosis rows as soon as their short window has passed, dismisses other timers 4 hours after they elapse, and deletes rows that have been dismissed for 30 days so the table does not grow unbounded. A wait for a Quantum Core is never aged out; it clears when the structure comes online.',
+    'prune_structure_board_timers_cron' => 'Cron: <code>*/5 * * * *</code> (every 5 minutes).',
 
     'commands_test_title' => 'Test-Data Commands',
     'commands_test_intro' => 'For end-to-end verification of webhook delivery, EventBus publishing, and the dispatch chain. All test data lives in declared safe ID ranges (corporations 2.1B / structures 2.3B / characters 2.4B / POSes 2.2B / notifications 8e18+) so production data cannot be accidentally affected.',
@@ -2266,10 +2329,10 @@ php artisan structure-manager:cleanup-test-data --force</code></pre>',
     <p>In production both paths fire at different points in the depletion timeline: SM\'s analysis warns first based on consumption math (predictive); CCP\'s last-mile alert fires closer to actual depletion (reactive). Together they give defense-in-depth.</p>',
 
     'test_lab_supported_types_title' => 'Notification Types Supported by the Lab',
-    'test_lab_supported_types_desc' => 'All 24 CCP notification types Structure Manager handles can be injected, grouped by family:',
+    'test_lab_supported_types_desc' => 'All 24 notification types Structure Manager handles for Upwell structures, skyhooks and sovereignty can be injected, grouped by family:',
     'test_lab_supported_types_list' => '<ul>
         <li><strong>Attack family (7):</strong> StructureUnderAttack, StructureLostShields, StructureLostArmor, StructureDestroyed, SkyhookUnderAttack, SkyhookLostShields, SkyhookDestroyed</li>
-        <li><strong>Lifecycle (5):</strong> StructureAnchoring, AllAnchoringMsg, StructureUnanchoring, OwnershipTransferred, SkyhookDeployed</li>
+        <li><strong>Lifecycle (6):</strong> StructureAnchoring, StructureOnline, AllAnchoringMsg, StructureUnanchoring, OwnershipTransferred, SkyhookDeployed</li>
         <li><strong>Fuel + power (6):</strong> StructureWentLowPower, StructureWentHighPower, StructureFuelAlert, StructureLowReagentsAlert, StructureNoReagentsAlert, SkyhookOnline</li>
         <li><strong>Services (1):</strong> StructureServicesOffline</li>
         <li><strong>Sovereignty (4):</strong> EntosisCaptureStarted, SovStructureReinforced, SovStructureDestroyed, SovCommandNodeEventStarted</li>

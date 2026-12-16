@@ -8,7 +8,7 @@
 
 > Structure Manager works fully standalone. Installing Manager Core alongside it unlocks faster detection (~2 min vs 15-20 min), cross-plugin event broadcasting, shared director key pool, and the Fuel Economics page. Every ecosystem feature is purely additive — leaving Manager Core out keeps all v1 functionality intact at SeAT's native cadence.
 
-📋 **[v2.0.4 release notes →](CHANGELOG.MD)**
+📋 **[v2.0.5 release notes →](CHANGELOG.MD)**
 
 ## Features
 
@@ -90,7 +90,8 @@ Compare every Upwell structure your corp owns against the recommended fit your a
 
 ### 🛰️ ESI Notification Events (v2.0.0)
 - **Attack alerts** — StructureUnderAttack, LostShields, LostArmor, Destroyed (plus Skyhook variants)
-- **Lifecycle alerts** — Anchoring (with 24h timer), Unanchoring, Ownership Transferred, Skyhook Deployed
+- **Lifecycle alerts** — Anchoring (deployment end and first vulnerable window), Unanchoring, Ownership Transferred, Skyhook Deployed
+- **Quantum Core alerts (2.0.5)**: an alert when anchoring ends and the structure waits for its core, naming the core it needs, then a reminder every 30 minutes until it is in. The Structure Board follows every new structure from deployment to online
 - **Sov alerts** — SovStructureReinforced (with decloak time), SovCommandNodeEventStarted, EntosisCaptureStarted
 - **Services-offline alerts** — StructureServicesOffline routed to a separate category for industry-ops channels
 - **Three detection paths**, identifiable from the embed footer:
@@ -106,7 +107,7 @@ Structure Manager v2 is built to work with [Manager Core](https://github.com/Mat
 **With Manager Core installed:**
 - ⚡ **~2-minute ESI detection** via the shared director key pool (vs SeAT's native 15-20 min cadence)
 - 💰 **Fuel Economics page** — projected ISK costs over weekly / monthly / quarterly / yearly windows using MC's pricing service
-- 📡 **Cross-plugin events** — Structure Manager publishes `structure.alert.*`, `structure_manager.timer.*`, and `structure.doctrine.changed` events on MC's EventBus, and exposes the `structure-manager:compliance.getForCorporation` capability over the PluginBridge (HR Manager consumes it to show structure compliance inside Corp Health)
+- 📡 **Cross-plugin events** — Structure Manager publishes `structure.alert.*`, `structure_manager.timer.*`, and `structure.doctrine.changed` events on MC's EventBus, and exposes the `structure-manager:compliance.getForCorporation` capability over the PluginBridge (HR Manager consumes it to show structure compliance inside Corp Health), plus `structure-manager:fuel.estimate`, which prices the fuel for a planned structure at the Fuel Economics page's prices (Mining Manager's Extraction Simulator uses it to compare a refinery with a Metenox)
 - 🤝 **Ecosystem benefits** — Mining Manager flags moon extractions as at-risk when their parent structure enters reinforce; SeAT Broadcast (`seat-discord-pings`) will (when its calendar build lands) consume the tactical-planning events for fleet calendaring
 
 **Without Manager Core:**
@@ -351,6 +352,7 @@ php artisan structure-manager:simulate-consumption       # rapid fuel consumptio
 # ESI notification detection (v2.0.0)
 php artisan structure-manager:process-notifications      # SeAT-native fallback for ESI events
 php artisan structure-manager:track-structure-presence   # destruction-detection medium-confidence path
+php artisan structure-manager:track-deployments          # new structures through to online, Quantum Core reminders (2.0.5)
 
 # Cross-plugin EventBus publishing (v2.0.0)
 php artisan structure-manager:publish-timer-schedule-events  # timer.upcoming_24h / .upcoming_1h / .elapsed events
@@ -359,7 +361,7 @@ php artisan structure-manager:publish-timer-schedule-events  # timer.upcoming_24
 php artisan structure-manager:create-test-upwell-structures
 php artisan structure-manager:create-test-poses
 php artisan structure-manager:create-test-metenox
-php artisan structure-manager:inject-test-notification --list   # see all 23 supported notification types
+php artisan structure-manager:inject-test-notification --list   # see all 24 supported notification types
 php artisan structure-manager:cleanup-test-data --dry-run       # preview what would be deleted
 
 # Maintenance
@@ -373,6 +375,7 @@ Full command reference with examples and cron schedules is available in the in-a
 
 - SeAT 5.x
 - PHP 8.1 or higher
+- Manager Core 1.2.2 or later, if you use it (it stays optional)
 - MySQL/MariaDB
 - Corporation structures tracked by SeAT
 - Corporation asset data (for fuel bay and reserve tracking)
@@ -422,6 +425,7 @@ For more troubleshooting help, visit the **Help & Documentation** page in Struct
 - **Documentation**: in-app **Help & Documentation** page (ships with the plugin)
 - **Changelog**: [CHANGELOG.MD](CHANGELOG.MD)
 - **Pull Requests**: Always welcome!
+- **Support my work**: I'm an EVE Online Partner. If you buy something in the [EVE Online store](https://store.eveonline.com/), enter my creator code `MATTFALAHE` at checkout. It costs you nothing extra and supports my plugins.
 
 ## License
 

@@ -95,7 +95,9 @@ class ScheduleSeeder extends AbstractScheduleSeeder
             // Structure Event Notifications.
             // When Manager Core is installed, MC's fast-poll (every 2 min) and
             // sweep (every 10 min) handle discovery + dispatch (this command
-            // detects MC and becomes a no-op).
+            // detects MC and becomes a no-op). With no usable key holder in
+            // MC's pool, MC's poll job still dispatches what the sweep copied
+            // from SeAT, so alerts keep coming at SeAT's pace.
             // When Manager Core is NOT installed, this job reads from SeAT's
             // native character_notifications table and dispatches webhooks.
             //
@@ -133,10 +135,36 @@ class ScheduleSeeder extends AbstractScheduleSeeder
                 'ping_after' => null,
             ],
 
+            // Deployment stages on the Structure Board, and Quantum Core
+            // reminders. The reminder fires a set number of minutes after
+            // anchoring ends, so this cadence is how late it can be.
+            [
+                'command' => 'structure-manager:track-deployments',
+                'expression' => '*/5 * * * *', // Every 5 minutes
+                'allow_overlap' => false,
+                'allow_maintenance' => false,
+                'ping_before' => null,
+                'ping_after' => null,
+            ],
+
             // Cleanup
             [
                 'command' => 'structure-manager:cleanup-history',
                 'expression' => '0 3 * * *', // Run daily at 3 AM
+                'allow_overlap' => false,
+                'allow_maintenance' => false,
+                'ping_before' => null,
+                'ping_after' => null,
+            ],
+
+            // What the install still needs configuring, and anything that
+            // cannot reach Discord. Daily is plenty: the job only sends when
+            // the list has changed, or weekly while something is outstanding.
+            // Off the hour and clear of both the nightly run and the 3 AM
+            // cleanup, so it is never queued behind heavy work.
+            [
+                'command' => 'structure-manager:plugin-health',
+                'expression' => '17 4 * * *',
                 'allow_overlap' => false,
                 'allow_maintenance' => false,
                 'ping_before' => null,

@@ -4,11 +4,14 @@ namespace StructureManager\Jobs;
 
 use Illuminate\Bus\Queueable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Schema;
 use StructureManager\Models\StructureNotificationStatus;
 use StructureManager\Models\StructureManagerSettings;
 use StructureManager\Models\Timer;
@@ -54,6 +57,20 @@ class NotifyUpwellLowFuel implements ShouldQueue
     public $backoff = [60, 300, 900];
 
     /**
+     * allow_overlap on the schedule only guards the console command, which
+     * dispatches and returns. A retry backing off into the next tick would
+     * otherwise run two passes over the same structures and board rows.
+     */
+    public function middleware(): array
+    {
+        return [
+            (new WithoutOverlapping('structure-manager:notify-upwell-fuel'))
+                ->dontRelease()
+                ->expireAfter($this->timeout + 60),
+        ];
+    }
+
+    /**
      * Fuel block type IDs.
      * @deprecated use TypeIdRegistry::FUEL_BLOCK_IDS
      */
@@ -81,6 +98,16 @@ class NotifyUpwellLowFuel implements ShouldQueue
     const STRONTIUM_CLATHRATE_TYPE_ID = 16275;
 
     /**
+     * How long a 0 that nothing else SeAT stores can confirm may last before
+     * it is believed: a cyno reagent while the structure still has fuel, or a
+     * Metenox bay once its fuel_expires has gone stale. Rows lost to
+     * overlapping asset refreshes come back on the corporation's next
+     * refresh, and SeAT refreshes every Director's token hourly, so a 0 that
+     * outlasts this is a bay that is really empty.
+     */
+    private const ZERO_HOLD_MINUTES = 90;
+
+    /**
      * Default thresholds for cyno reagent quantity alerts. Quantity-based
      * (not time-based) because cyno modules consume on demand per cycle —
      * "1 hour remaining" makes no sense for an idle cyno gen, but "you have
@@ -98,12 +125,46 @@ class NotifyUpwellLowFuel implements ShouldQueue
     {
         Log::info('NotifyUpwellLowFuel: Job started');
 
-        // Early bail-out if the upwell.fuel category itself is disabled.
-        if (!WebhookDispatcher::isCategoryEnabled('upwell', 'fuel')) {
-            Log::debug('NotifyUpwellLowFuel: upwell.fuel category disabled; skipping.');
-            return;
+        $notificationsSent = 0;
+
+        // The fuel pass serves upwell.fuel and upwell.magmatic_gas, and the
+        // fuel events other plugins act on, so it runs when either category
+        // is on or there are events to publish. The cyno pass has its own
+        // category and runs regardless; it used to be skipped whenever fuel
+        // was switched off.
+        $publishEvents = $this->canPublishFuelEvents();
+
+        if ($publishEvents
+            || WebhookDispatcher::isCategoryEnabled('upwell', 'fuel')
+            || WebhookDispatcher::isCategoryEnabled('upwell', 'magmatic_gas')
+        ) {
+            $notificationsSent += $this->processFuelPass($publishEvents);
+        } else {
+            Log::debug('NotifyUpwellLowFuel: upwell.fuel and upwell.magmatic_gas are both disabled and there are no fuel events to publish; skipping the fuel pass.');
         }
 
+        // Cyno reagent pass — runs alongside the fuel pass but keyed off the
+        // upwell.cyno_reagents category, not upwell.fuel. Iterates only structures
+        // that have a Standup Cyno Generator or Cyno Jammer service module.
+        try {
+            $cynoSent = $this->processCynoReagents();
+            $notificationsSent += $cynoSent;
+        } catch (\Throwable $e) {
+            Log::error('NotifyUpwellLowFuel: cyno reagent pass failed: ' . $e->getMessage());
+        }
+
+        Log::info("NotifyUpwellLowFuel: Job completed, sent {$notificationsSent} notification(s)");
+    }
+
+    /**
+     * Fuel pass over every fueled Upwell structure.
+     *
+     * @param bool $publishEvents Every structure gets its fuel events checked,
+     *                            whether or not anything is bound for it
+     * @return int Notifications sent
+     */
+    private function processFuelPass(bool $publishEvents): int
+    {
         // Load configurable thresholds (independent from POS settings)
         // Thresholds locked in code via FuelThresholds — see helper docblock.
         $criticalDays = FuelThresholds::UPWELL_FUEL_CRITICAL_DAYS;
@@ -130,12 +191,11 @@ class NotifyUpwellLowFuel implements ShouldQueue
         $byCorp = $structures->groupBy('corporation_id');
 
         foreach ($byCorp as $corpId => $corpStructures) {
-            // Resolve bindings once per corp. upwell.fuel covers standard structures;
-            // upwell.magmatic_gas could also match for Metenox — but for v1 we fan out
-            // all upwell fuel alerts (including Metenox dual-fuel) through upwell.fuel
-            // to keep behavior identical to pre-refactor. Metenox admins can bind the
-            // same webhook to upwell.magmatic_gas as a duplicate channel if desired.
-            $bindings = WebhookDispatcher::resolveBindings('upwell', 'fuel', (int) $corpId);
+            // Resolve bindings once per corp. A Metenox whose gas runs out
+            // first is a Magmatic Gas alert and every other alert is Fuel;
+            // processStructure() picks once it knows the limiting resource.
+            $fuelBindings = WebhookDispatcher::resolveBindings('upwell', 'fuel', (int) $corpId);
+            $gasBindings  = WebhookDispatcher::resolveBindings('upwell', 'magmatic_gas', (int) $corpId);
 
             foreach ($corpStructures as $structure) {
                 // Test-structure routing: if the structure is in the safe test
@@ -144,19 +204,22 @@ class NotifyUpwellLowFuel implements ShouldQueue
                 // Without this, the diagnostic page's "Run Upwell notification check"
                 // button cannot exercise SM's enriched dual-fuel embed against test
                 // Metenoxes (test corps don't have webhook bindings configured).
-                $structureBindings = $this->resolveBindingsForStructure($structure, $bindings);
+                $structureFuelBindings = $this->resolveBindingsForStructure($structure, $fuelBindings);
+                $structureGasBindings  = $this->resolveBindingsForStructure($structure, $gasBindings);
 
-                if (empty($structureBindings)) {
+                if (empty($structureFuelBindings) && empty($structureGasBindings) && !$publishEvents) {
                     continue;
                 }
 
                 try {
                     $sent = $this->processStructure(
                         $structure,
-                        $structureBindings,
+                        $structureFuelBindings,
+                        $structureGasBindings,
                         $criticalDays,
                         $warningDays,
-                        $criticalInterval
+                        $criticalInterval,
+                        $publishEvents
                     );
                     $notificationsSent += $sent;
                 } catch (\Throwable $e) {
@@ -165,17 +228,7 @@ class NotifyUpwellLowFuel implements ShouldQueue
             }
         }
 
-        // Cyno reagent pass — runs alongside the fuel pass but keyed off the
-        // upwell.cyno_reagents category, not upwell.fuel. Iterates only structures
-        // that have a Standup Cyno Generator or Cyno Jammer service module.
-        try {
-            $cynoSent = $this->processCynoReagents();
-            $notificationsSent += $cynoSent;
-        } catch (\Throwable $e) {
-            Log::error('NotifyUpwellLowFuel: cyno reagent pass failed: ' . $e->getMessage());
-        }
-
-        Log::info("NotifyUpwellLowFuel: Job completed, sent {$notificationsSent} notification(s)");
+        return $notificationsSent;
     }
 
     /**
@@ -190,8 +243,9 @@ class NotifyUpwellLowFuel implements ShouldQueue
      *
      * Same notification triggers as fuel: status transitions only (good →
      * warning → critical), no spam if quantity stays in the same bracket.
-     * Status latch lives on the Timer board via source_reference dedup —
-     * source_reference = 'cyno_reagent:{structure_id}:{reagent}'.
+     * The latch is the reagent's Structure Board row, keyed
+     * 'cyno_reagent:{structure_id}:{reagent}': its severity is the status
+     * last alerted, and upsertCynoBoardTimer() hands it back to compare.
      *
      * @return int Number of webhook dispatches fired across all structures
      */
@@ -199,6 +253,7 @@ class NotifyUpwellLowFuel implements ShouldQueue
     {
         if (!WebhookDispatcher::isCategoryEnabled('upwell', 'cyno_reagents')) {
             Log::debug('NotifyUpwellLowFuel: upwell.cyno_reagents category disabled; skipping cyno pass.');
+            $this->closeUnseenReagentRows([]);
             return 0;
         }
 
@@ -229,6 +284,7 @@ class NotifyUpwellLowFuel implements ShouldQueue
 
         if ($rows->isEmpty()) {
             Log::debug('NotifyUpwellLowFuel: no cyno modules detected; cyno pass complete.');
+            $this->closeUnseenReagentRows([]);
             return 0;
         }
 
@@ -266,6 +322,7 @@ class NotifyUpwellLowFuel implements ShouldQueue
             ->all();
 
         $sent = 0;
+        $seenReferences = [];
         foreach ($rows as $row) {
             // Determine which reagent + threshold pair applies based on service name
             $isJammer = stripos($row->service_name, 'Jammer') !== false;
@@ -274,6 +331,10 @@ class NotifyUpwellLowFuel implements ShouldQueue
             $warnThreshold = $isJammer ? $srWarn : $loWarn;
             $critThreshold = $isJammer ? $srCrit : $loCrit;
 
+            // Recorded before the race guard below can skip the row: a
+            // module that is still online keeps its row even on a bad read.
+            $seenReferences[] = $this->cynoReagentReference($row->structure_id, $isJammer);
+
             // Sum reagent quantity in the structure's fuel bay
             $qty = (int) DB::table('corporation_assets')
                 ->where('location_id', $row->structure_id)
@@ -281,28 +342,38 @@ class NotifyUpwellLowFuel implements ShouldQueue
                 ->where('type_id', $reagentTypeId)
                 ->sum('quantity');
 
-            // Race guard: cyno reagents live in the same StructureFuel bay
-            // as fuel blocks. If the reagent reads 0 but cs.fuel_expires
-            // shows the structure still has many hours of fuel, the assets
-            // table is mid-DELETE-INSERT for this corp and the reagent
-            // rows are temporarily missing. Cross-check against
-            // cs.fuel_expires (same bay, same race) before alerting.
-            if ($qty == 0) {
+            // Race guard: a reagent reading 0 while the structure still has
+            // many hours of fuel may be rows missing from corporation_assets
+            // after overlapping SeAT asset refreshes (see
+            // getStructureFuelData), not an empty bay. Unlike fuel blocks,
+            // nothing else SeAT stores ever shows the reagent running out,
+            // so the only test is time: hold the alert until the 0 has
+            // lasted ZERO_HOLD_MINUTES, then send it.
+            $zeroSinceKey = 'sm:reagent_zero_since:' . $this->cynoReagentReference($row->structure_id, $isJammer);
+            if ($qty > 0) {
+                Cache::forget($zeroSinceKey);
+            } else {
                 $fuelExpires = DB::table('corporation_structures')
                     ->where('structure_id', $row->structure_id)
                     ->value('fuel_expires');
                 if ($fuelExpires !== null) {
                     $hoursOfFuelLeft = Carbon::now()->diffInHours(Carbon::parse($fuelExpires), false);
                     if ($hoursOfFuelLeft > 12) {
-                        Log::warning(sprintf(
-                            'NotifyUpwellLowFuel: suspected corp-assets refresh race on cyno reagent '
-                            . 'at structure %d (%s reads 0 but cs.fuel_expires shows %.1fh of fuel), '
-                            . 'skipping this row',
-                            $row->structure_id,
-                            $reagentName,
-                            $hoursOfFuelLeft
-                        ));
-                        continue;
+                        $zeroSince = (int) Cache::get($zeroSinceKey, 0) ?: Carbon::now()->getTimestamp();
+                        Cache::put($zeroSinceKey, $zeroSince, Carbon::now()->addHours(6));
+                        $minutesAtZero = (Carbon::now()->getTimestamp() - $zeroSince) / 60;
+                        if ($minutesAtZero < self::ZERO_HOLD_MINUTES) {
+                            Log::warning(sprintf(
+                                'NotifyUpwellLowFuel: %s reads 0 at structure %d but cs.fuel_expires shows '
+                                . '%.1fh of fuel; holding the alert (0 for %d of %d minutes)',
+                                $reagentName,
+                                $row->structure_id,
+                                $hoursOfFuelLeft,
+                                (int) $minutesAtZero,
+                                self::ZERO_HOLD_MINUTES
+                            ));
+                            continue;
+                        }
                     }
                 }
             }
@@ -311,9 +382,7 @@ class NotifyUpwellLowFuel implements ShouldQueue
 
             if ($status === 'good') {
                 // Recovery — soft-dismiss any existing timer row for this reagent
-                Timer::where('source_reference', "cyno_reagent:{$row->structure_id}:" . ($isJammer ? 'strontium' : 'liquid_ozone'))
-                    ->whereNull('dismissed_at')
-                    ->update(['dismissed_at' => Carbon::now()]);
+                Timer::dismissActive($this->cynoReagentReference($row->structure_id, $isJammer));
                 continue;
             }
 
@@ -330,8 +399,19 @@ class NotifyUpwellLowFuel implements ShouldQueue
             $bindings = $this->resolveBindingsForStructure($row, $corpBindings);
 
             // Upsert Timer board row regardless of webhook bindings (board still
-            // shows it even if no webhook is bound)
-            $this->upsertCynoBoardTimer($row, $reagentName, $reagentTypeId, $qty, $status, $isJammer, $meta);
+            // shows it even if no webhook is bound). It also says what was
+            // last alerted, so a status that has not changed sends nothing.
+            // If the row cannot be read or written, alert anyway.
+            $previousStatus = null;
+            try {
+                $previousStatus = $this->upsertCynoBoardTimer($row, $reagentName, $reagentTypeId, $qty, $status, $isJammer, $meta);
+            } catch (\Throwable $e) {
+                Log::warning("NotifyUpwellLowFuel: cyno board timer for structure {$row->structure_id} not updated: " . $e->getMessage());
+            }
+
+            if ($previousStatus === $status) {
+                continue;
+            }
 
             if (empty($bindings)) {
                 continue;
@@ -360,6 +440,8 @@ class NotifyUpwellLowFuel implements ShouldQueue
 
             Log::info("NotifyUpwellLowFuel: dispatched cyno_reagent {$status} for structure {$row->structure_id} ({$reagentName}={$qty})");
         }
+
+        $this->closeUnseenReagentRows($seenReferences);
 
         return $sent;
     }
@@ -440,9 +522,21 @@ class NotifyUpwellLowFuel implements ShouldQueue
         return $payload;
     }
 
-    private function upsertCynoBoardTimer($row, string $reagentName, int $reagentTypeId, int $qty, string $status, bool $isJammer, array $meta = []): void
+    /**
+     * Keep the reagent's board row in step, and report the status it held
+     * before this run. The row is the alert latch: the caller alerts when the
+     * status changes, not on every poll while it stays low.
+     *
+     * @return string|null The previous status, or null if the reagent was
+     *                     not already low.
+     */
+    private function upsertCynoBoardTimer($row, string $reagentName, int $reagentTypeId, int $qty, string $status, bool $isJammer, array $meta = []): ?string
     {
-        $reagentKey = $isJammer ? 'strontium' : 'liquid_ozone';
+        $sourceReference = $this->cynoReagentReference($row->structure_id, $isJammer);
+
+        $existing = Timer::where('source_reference', $sourceReference)
+            ->whereNull('dismissed_at')
+            ->first();
 
         // Display metadata is preloaded in the caller (processCynoReagents)
         // and passed via $meta. Helpers no longer hit the DB per row.
@@ -453,10 +547,10 @@ class NotifyUpwellLowFuel implements ShouldQueue
 
         Timer::upsertAuto([
             'source'                 => 'auto_fuel',
-            'event_type'             => $status === 'critical' ? 'fuel_critical' : 'fuel_warning',
+            'event_type'             => 'reagents_low',
             'severity'               => $status,
             'structure_id'           => $row->structure_id,
-            'structure_name'         => ($structureName ?? 'Unknown') . " — {$reagentName}",
+            'structure_name'         => ($structureName ?? 'Unknown') . " ({$reagentName})",
             'structure_type'         => $structureType,
             'structure_type_id'      => $row->type_id,
             'system_id'              => $row->system_id,
@@ -464,25 +558,41 @@ class NotifyUpwellLowFuel implements ShouldQueue
             'system_security'        => $sys->security ?? null,
             'corporation_id'         => $row->corporation_id,
             'owner_corporation_name' => $ownerName,
-            // No deterministic eve_time for cyno reagents (consumption is event-driven, not steady).
-            // Use now() so the row sorts to "current" on the board; admin reads quantity from notes.
-            'eve_time'               => Carbon::now(),
+            // Reagents are used per cyno cycle, not burned on a clock, so
+            // there is no deadline to show. The row records when the reagent
+            // was first seen low and counts up until it is refilled.
+            'eve_time'               => $existing?->eve_time ?? Carbon::now(),
             'notes'                  => "{$reagentName}: " . number_format($qty) . " units (status: {$status})",
-            'source_reference'       => "cyno_reagent:{$row->structure_id}:{$reagentKey}",
+            'source_reference'       => $sourceReference,
             'dismissed_at'           => null,
         ]);
+
+        return $existing?->severity;
+    }
+
+    private function cynoReagentReference(int $structureId, bool $isJammer): string
+    {
+        return "cyno_reagent:{$structureId}:" . ($isJammer ? 'strontium' : 'liquid_ozone');
     }
 
     /**
-     * Process a single Upwell structure for fuel-status alerts. Decides
-     * whether to fire warning / critical / final-alert webhook(s), updates
-     * the local notification-status latch, upserts a Structure Board timer
-     * row, and (when MC is installed) publishes cross-plugin events on
-     * recovery / critical transitions.
+     * Close the reagent rows for cyno modules this pass did not see online:
+     * the module was offlined or removed, or the structure is gone. A
+     * low-reagent row never ages off the board, so nothing else would.
      *
-     * @param array<int, array{webhook_id:int, webhook_url:string, role_mention:?string}> $bindings
-     * @return int Number of notifications sent (0 or count of bindings)
+     * @param array<int, string> $seenReferences
      */
+    private function closeUnseenReagentRows(array $seenReferences): void
+    {
+        Timer::where('event_type', 'reagents_low')
+            ->whereNull('dismissed_at')
+            ->get()
+            ->reject(fn (Timer $timer) => in_array($timer->source_reference, $seenReferences, true))
+            ->each(function (Timer $timer) {
+                $timer->dismissed_at = Carbon::now();
+                $timer->save();
+            });
+    }
 
     /**
      * Pick the correct webhook bindings for a given structure.
@@ -529,7 +639,37 @@ class NotifyUpwellLowFuel implements ShouldQueue
         ]];
     }
 
-    private function processStructure($structure, array $bindings, $criticalDays, $warningDays, $criticalInterval): int
+    /**
+     * A Metenox whose gas will run out first is a Magmatic Gas alert, and goes
+     * to that category when anything is bound to it. Otherwise it goes to
+     * Fuel like every other structure, which is where every Metenox alert
+     * went before the gas category was wired up, so an install that never
+     * bound it sees no change. NotificationCategory::FALLS_BACK_TO describes
+     * this for the Routing Map.
+     *
+     * @return array{0:string,1:array} The category key the alert goes out
+     *                                  under, and its bindings
+     */
+    private function bindingsForFuelAlert(array $fuelData, array $fuelBindings, array $gasBindings): array
+    {
+        if (($fuelData['limiting_factor'] ?? null) === 'magmatic_gas' && !empty($gasBindings)) {
+            return ['upwell.magmatic_gas', $gasBindings];
+        }
+
+        return ['upwell.fuel', $fuelBindings];
+    }
+
+    /**
+     * Process a single Upwell structure. Publishes its fuel events for other
+     * plugins, then, when anything is bound for it, decides whether to fire
+     * warning / critical / final-alert webhook(s), updates the local
+     * notification-status latch and upserts a Structure Board timer row.
+     *
+     * @param array<int, array{webhook_id:int, webhook_url:string, role_mention:?string}> $fuelBindings
+     * @param array<int, array{webhook_id:int, webhook_url:string, role_mention:?string}> $gasBindings
+     * @return int Number of notifications sent (0 or count of bindings)
+     */
+    private function processStructure($structure, array $fuelBindings, array $gasBindings, $criticalDays, $warningDays, $criticalInterval, bool $publishEvents = false): int
     {
         // Enrich with fuel data
         $fuelData = $this->getStructureFuelData($structure);
@@ -538,30 +678,45 @@ class NotifyUpwellLowFuel implements ShouldQueue
             return 0;
         }
 
+        // Determine current fuel status
+        $currentStatus = $this->determineFuelStatus($fuelData, $criticalDays, $warningDays);
+
+        // Other plugins hear about the fuel whatever SM sends to Discord, so
+        // this runs before anything below can return. Like the board write,
+        // a failure here must not stop the fuel alert.
+        if ($publishEvents) {
+            try {
+                $this->publishFuelEvents($structure, $fuelData, $currentStatus);
+            } catch (\Throwable $e) {
+                Log::warning("NotifyUpwellLowFuel: fuel events for structure {$structure->structure_id} not published: " . $e->getMessage());
+            }
+        }
+
+        // Nothing is bound for this structure, so the events were all it needed.
+        if (empty($fuelBindings) && empty($gasBindings)) {
+            return 0;
+        }
+
+        [$categoryKey, $bindings] = $this->bindingsForFuelAlert($fuelData, $fuelBindings, $gasBindings);
+
         // Get or create notification tracking row
         $status = StructureNotificationStatus::getOrCreate(
             $structure->structure_id,
             $structure->corporation_id
         );
 
-        // Determine current fuel status
-        $currentStatus = $this->determineFuelStatus($fuelData, $criticalDays, $warningDays);
-
         // Reset latches on recovery (above critical threshold)
         $this->resetLatchesOnRecovery($status, $currentStatus);
 
-        // Detect a recovery transition: structure was previously alerting at
-        // warning/critical and is now back to good. Publish a recovery event
-        // so cross-plugin subscribers can clear their dedup latches without
-        // waiting for the next critical fire. Snapshot+commit pattern: read
-        // the previous status BEFORE updating, write 'good' back if we fired,
-        // so we don't double-publish on the next 10-min poll.
+        // Detect a recovery transition: SM last alerted at warning/critical
+        // and the structure is now back to good. Snapshot+commit pattern:
+        // read the previous status BEFORE updating, write 'good' back once
+        // handled, so this runs once and not on every 10-min poll.
+        // structure.alert.fuel_recovered is publishFuelEvents()'s job.
         $previousStatus = $status->last_fuel_notification_status ?? null;
         $wasAlerting = in_array($previousStatus, ['warning', 'critical'], true);
         if ($wasAlerting && $currentStatus === 'good') {
-            $this->publishFuelRecoveredEvent($structure, $fuelData);
-
-            // Family B: also publish structure_manager.timer.recovered for
+            // Family B: publish structure_manager.timer.recovered for
             // the active fuel timer (if one exists). The timer is about to
             // be auto-soft-dismissed by upsertBoardTimer below — firing
             // recovered BEFORE that dismiss gives subscribers two distinct
@@ -586,8 +741,20 @@ class NotifyUpwellLowFuel implements ShouldQueue
         // Upsert a Structure Board timer row so the board reflects this
         // structure's pending fuel expiry. Always called — on recovery to
         // 'good' the row is soft-dismissed (board hides it) but kept for
-        // audit; fresh drop re-creates.
-        $this->upsertBoardTimer($structure, $fuelData, $currentStatus);
+        // audit; fresh drop re-creates. A failed board write must not stop
+        // the fuel alert that follows.
+        try {
+            $this->upsertBoardTimer($structure, $fuelData, $currentStatus);
+        } catch (\Throwable $e) {
+            Log::warning("NotifyUpwellLowFuel: board timer for structure {$structure->structure_id} not updated: " . $e->getMessage());
+        }
+
+        // Nowhere to send this one: only the other category is bound. Leave
+        // the latch alone, or this status would count as alerted and hold
+        // back the alert when the other resource becomes the limiting one.
+        if (empty($bindings)) {
+            return 0;
+        }
 
         // Check if notification should fire
         if (!$this->shouldSendNotification($status, $currentStatus, $fuelData, $criticalInterval)) {
@@ -609,7 +776,8 @@ class NotifyUpwellLowFuel implements ShouldQueue
                 $binding['webhook_url'],
                 $currentStatus,
                 $isFinalAlert,
-                $binding['role_mention'] ?? ''
+                $binding['role_mention'] ?? '',
+                $categoryKey
             );
             $sent++;
         }
@@ -622,57 +790,104 @@ class NotifyUpwellLowFuel implements ShouldQueue
         }
         $status->save();
 
-        // Cross-plugin: publish a `structure.alert.fuel_critical` event through
-        // Manager Core's EventBus for ALL critical-fuel structures. Subscribers
-        // filter to the structures they care about (MM filters to refineries
-        // with active moon extractions; future subscribers can use their own
-        // criteria). No-op if MC is missing.
-        $this->publishFuelCriticalEvent($structure, $fuelData, $currentStatus);
-
         return $sent;
     }
 
     /**
-     * Publish a `structure.alert.fuel_critical` event on Manager Core's
-     * EventBus when:
-     *   - current fuel status is 'critical'
-     *   - Manager Core is installed (EventBus class exists)
-     *
-     * Fires for ALL critical-fuel Upwell structures uniformly with the other 4
-     * `structure.alert.*` flavors (shield_reinforced, armor_reinforced,
-     * hull_reinforced, destroyed). Subscribers are responsible for filtering
-     * to the structures they care about — Mining Manager filters to refineries
-     * with active moon extractions inside its own StructureAlertHandler;
-     * future subscribers (Pings, etc.) can route by their own criteria.
-     *
-     * This was previously gated behind a refinery+active-extraction filter to
-     * limit MM's notification volume, but that left non-MM subscribers unable
-     * to receive fuel-critical events for citadels and engineering complexes.
-     * The contract pattern is "publish broadly, subscribe narrowly" — push the
-     * filtering to where it belongs (subscribers).
-     *
-     * @param object $structure
-     * @param array  $fuelData
-     * @param string $currentStatus
-     * @return void
+     * The fuel events need Manager Core to carry them and fuel_event_status
+     * to latch them. Without the column every poll would publish again, so a
+     * part-migrated install publishes none until its migrations have run.
      */
-    private function publishFuelCriticalEvent($structure, array $fuelData, string $currentStatus): void
+    private function canPublishFuelEvents(): bool
     {
-        // Only fire on the critical transition — warning is intentionally not
-        // an event flavor (matches contract: only critical + recovered fire)
-        if ($currentStatus !== 'critical') {
+        if (!class_exists('\\ManagerCore\\Services\\EventBus')) {
+            return false;
+        }
+
+        if (!Schema::hasColumn('structure_notification_status', 'fuel_event_status')) {
+            Log::warning('NotifyUpwellLowFuel: structure_notification_status.fuel_event_status is missing; no fuel events are published until migrations have run.');
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Publish this structure's fuel events for other plugins, whatever SM
+     * itself sends to Discord. Mining Manager warns about an extraction at
+     * risk from them, so they cannot wait on a fuel webhook being bound here.
+     *
+     * fuel_event_status remembers what subscribers were last told, so each
+     * drop into critical is published once rather than on every poll:
+     *   critical  fuel_critical went out and the structure is still critical
+     *   warning   back above critical but not yet good, fuel_recovered still owed
+     *   null      nothing owed
+     * Warning keeps the debt because subscribers clear their own latches on
+     * fuel_recovered alone, and a later drop back into critical is a fresh
+     * fuel_critical. A row is only created once there is something to remember.
+     */
+    private function publishFuelEvents($structure, array $fuelData, string $currentStatus): void
+    {
+        $status = StructureNotificationStatus::where('structure_id', $structure->structure_id)->first();
+        $told = $status?->fuel_event_status;
+
+        if ($currentStatus === 'critical') {
+            if ($told === 'critical' || !$this->publishFuelCriticalEvent($structure, $fuelData)) {
+                return;
+            }
+
+            $status ??= StructureNotificationStatus::getOrCreate(
+                $structure->structure_id,
+                $structure->corporation_id
+            );
+            $status->fuel_event_status = 'critical';
+            $status->save();
             return;
         }
 
+        if ($told === null) {
+            return;
+        }
+
+        if ($currentStatus === 'good') {
+            if ($this->publishFuelRecoveredEvent($structure, $fuelData)) {
+                $status->fuel_event_status = null;
+                $status->save();
+            }
+        } elseif ($told === 'critical') {
+            $status->fuel_event_status = 'warning';
+            $status->save();
+        }
+    }
+
+    /**
+     * Publish a `structure.alert.fuel_critical` event on Manager Core's
+     * EventBus. publishFuelEvents() calls it once each time a structure
+     * drops into critical.
+     *
+     * Fires for every Upwell structure, not only refineries. Subscribers
+     * filter to the structures they care about: Mining Manager keeps
+     * refineries with an active moon extraction, inside its own
+     * StructureAlertHandler. The contract is "publish broadly, subscribe
+     * narrowly", so citadels and engineering complexes reach other
+     * subscribers too.
+     *
+     * @param object $structure
+     * @param array  $fuelData
+     * @return bool Whether the event went out. A failed publish is tried
+     *              again on the next poll.
+     */
+    private function publishFuelCriticalEvent($structure, array $fuelData): bool
+    {
         // MC not installed — nothing to publish to
         if (!class_exists('\\ManagerCore\\Services\\EventBus')) {
-            return;
+            return false;
         }
 
         // Route through AlertEventEnvelope so the contract base fields
         // (source_plugin / schema_version / event_id / category_group /
         // eve_time / seconds_until / is_elapsed / url) are uniform with the
-        // other 4 structure.alert.* flavors.
+        // other structure.alert.* flavors.
         $payload = AlertEventEnvelope::build('fuel_critical', [
             'structure_id'      => (int) $structure->structure_id,
             'corporation_id'    => (int) $structure->corporation_id,
@@ -682,7 +897,7 @@ class NotifyUpwellLowFuel implements ShouldQueue
             'structure_name'    => $fuelData['structure_name'] ?? null,
             'system_name'       => $fuelData['system_name'] ?? null,
             'system_security'   => $fuelData['system_security'] ?? null,
-            'severity'          => $currentStatus,
+            'severity'          => 'critical',
             'source_reference'  => 'fuel:' . $structure->structure_id,
 
             // eve_time = when the structure runs out of fuel
@@ -703,30 +918,33 @@ class NotifyUpwellLowFuel implements ShouldQueue
             );
 
             Log::info("NotifyUpwellLowFuel: published structure.alert.fuel_critical for structure {$structure->structure_id} (event_id={$payload['event_id']})");
+            return true;
         } catch (\Throwable $e) {
             Log::warning("NotifyUpwellLowFuel: fuel_critical event publish failed for structure {$structure->structure_id}: " . $e->getMessage());
+            return false;
         }
     }
 
     /**
-     * Publish a `structure.alert.fuel_recovered` event when an Upwell structure's
-     * fuel status transitions from warning/critical back to good (i.e. the
-     * structure has been refueled). Closes the alert ladder so subscribers can
-     * auto-clear their dedup latches without waiting for the next critical fire.
+     * Publish a `structure.alert.fuel_recovered` event when a structure that
+     * was published as critical is back to good (i.e. it has been refueled).
+     * Closes the alert ladder so subscribers can auto-clear their dedup
+     * latches without waiting for the next critical fire.
      *
-     * Subscribers (Mining Manager, Pings, etc.) can use this to:
-     *   - Reset per-structure alert-sent flags
+     * Subscribers can use this to:
+     *   - Reset per-structure alert-sent flags (Mining Manager does)
      *   - Send a "structure refueled" follow-up message
      *   - Update calendar / board entries to dismissed state
      *
      * @param object $structure
      * @param array  $fuelData
-     * @return void
+     * @return bool Whether the event went out. A failed publish is tried
+     *              again on the next poll.
      */
-    private function publishFuelRecoveredEvent($structure, array $fuelData): void
+    private function publishFuelRecoveredEvent($structure, array $fuelData): bool
     {
         if (!class_exists('\\ManagerCore\\Services\\EventBus')) {
-            return;
+            return false;
         }
 
         $payload = AlertEventEnvelope::build('fuel_recovered', [
@@ -758,8 +976,10 @@ class NotifyUpwellLowFuel implements ShouldQueue
                 $payload
             );
             Log::info("NotifyUpwellLowFuel: published structure.alert.fuel_recovered for structure {$structure->structure_id} (event_id={$payload['event_id']})");
+            return true;
         } catch (\Throwable $e) {
             Log::warning("NotifyUpwellLowFuel: fuel_recovered event publish failed for structure {$structure->structure_id}: " . $e->getMessage());
+            return false;
         }
     }
 
@@ -789,22 +1009,23 @@ class NotifyUpwellLowFuel implements ShouldQueue
             ->whereIn('type_id', self::FUEL_BLOCK_TYPES)
             ->sum('quantity');
 
-        // Race guard: SeAT's corporation_assets refresh is non-atomic
-        // (DELETE-then-INSERT, per-corp). A poll landing inside that window
-        // can read 0 for the bay's fuel rows even when the structure has
-        // plenty of fuel left. For non-Metenox Upwell, the status decision
-        // itself comes from $hoursRemaining (cs.fuel_expires based) and is
-        // therefore safe, but the embed would render "0 blocks remaining"
-        // inside the same race window, which looks like the structure is
-        // about to go offline when it isn't. Skip the poll; the next 10-min
-        // run picks up the assets table whole. Metenox has its own guard
-        // further down (after the gas read) because the asymmetric 0 case
-        // is the one that actually drives a false CRITICAL there.
-        if (
-            $structure->type_id != self::METENOX_TYPE_ID
-            && $fuelBlocks == 0
-            && $hoursRemaining > 12
-        ) {
+        // Race guard: SeAT refreshes a corporation's assets by restamping
+        // every row it receives and then deleting the rows it did not
+        // restamp, once for every Director token it holds. When two of those
+        // refreshes overlap, the later one deletes rows the earlier one has
+        // just written again, and they stay missing until a later refresh
+        // puts them back. A fuel bay missing from the table reads as 0.
+        //
+        // $hoursRemaining comes from cs.fuel_expires, which another SeAT job
+        // writes, so 0 blocks while it says more than 12 hours is a missing
+        // bay. Skip the poll. On an ordinary Upwell structure the status
+        // already comes from fuel_expires, but the embed would still say
+        // "0 blocks remaining". On a Metenox the status comes from the bay
+        // itself, and this is the only check that catches fuel and gas both
+        // reading 0. A bay that really empties takes fuel_expires down with
+        // it on SeAT's next structure refresh, so the alert is held back
+        // until then, never dropped.
+        if ($fuelBlocks == 0 && $hoursRemaining > 12) {
             Log::warning(sprintf(
                 'NotifyUpwellLowFuel: suspected corp-assets refresh race on Upwell %d '
                 . '(live fuel=0 but cs.fuel_expires says %.1fh remaining), skipping this poll',
@@ -868,17 +1089,14 @@ class NotifyUpwellLowFuel implements ShouldQueue
             $gasDays = $magmaticGas > 0 ? $magmaticGas / (200 * 24) : 0;
             $actualDays = min($fuelDays, $gasDays);
 
-            // Race guard: SeAT's corporation_assets refresh is non-atomic
-            // (DELETE-then-INSERT, per-corp). A poll inside the window can
-            // read 0 for one fuel type while the other reads correctly.
-            // A real depletion burns fuel + gas proportionally, so an
-            // asymmetric 0 (one resource 0 while the other has many days
-            // left) is almost certainly the race rather than the structure
-            // being out. This is the case that drove false CRITICAL embeds
-            // because the Metenox path below overrides days_remaining from
-            // $actualDays = min(fuel, gas) — a race-induced 0 makes
-            // actualDays = 0 which then triggers critical. Bail; the next
-            // 10-minute poll picks the assets table back up whole.
+            // Gas has no second source to check against. A real depletion
+            // burns fuel and gas together, so one of them at 0 while the
+            // other still has more than a week left is a missing reading,
+            // not the structure being out (fuel blocks at 0 with fuel_expires
+            // still far off never reach here, see above). It matters because
+            // days_remaining below is overridden from min(fuel, gas), so a
+            // missing gas row makes it 0 and raises a false CRITICAL. Bail;
+            // a later poll reads the bay again.
             $raceSuspicionDays = 7;
             if (
                 ($fuelBlocks == 0 && $gasDays > $raceSuspicionDays)
@@ -894,6 +1112,40 @@ class NotifyUpwellLowFuel implements ShouldQueue
                     $gasDays
                 ));
                 return null;
+            }
+
+            // The 12 hour check in getStructureFuelData() needs a
+            // fuel_expires still in the future, and the one above only covers
+            // one resource at 0 beside a week of the other. A snapshot taken
+            // after the expiry that still found fuel blocks means SeAT is no
+            // longer updating the expiry, while the assets can go on
+            // refreshing and racing: fuel and gas both at 0 would raise a
+            // CRITICAL, and a recovery once the rows come back. Hold any 0
+            // then, the way the cyno reagents are held. A Metenox that runs
+            // dry on schedule last held fuel before its expiry, and is
+            // critical by then anyway.
+            $zeroSinceKey = 'sm:metenox_unvouched_zero_since:' . $structure->structure_id;
+            if (($fuelBlocks == 0 || $magmaticGas == 0)
+                && $hoursRemaining <= 0
+                && $this->snapshotFoundFuelPastExpiry($structure)
+            ) {
+                $zeroSince = (int) Cache::get($zeroSinceKey, 0) ?: Carbon::now()->getTimestamp();
+                Cache::put($zeroSinceKey, $zeroSince, Carbon::now()->addHours(6));
+                $minutesAtZero = (Carbon::now()->getTimestamp() - $zeroSince) / 60;
+                if ($minutesAtZero < self::ZERO_HOLD_MINUTES) {
+                    Log::warning(sprintf(
+                        'NotifyUpwellLowFuel: Metenox %d reads fuel=%d, gas=%d with cs.fuel_expires past '
+                        . 'and fuel seen after it; holding the poll (0 for %d of %d minutes)',
+                        $structure->structure_id,
+                        $fuelBlocks,
+                        $magmaticGas,
+                        (int) $minutesAtZero,
+                        self::ZERO_HOLD_MINUTES
+                    ));
+                    return null;
+                }
+            } else {
+                Cache::forget($zeroSinceKey);
             }
 
             $limitingFactor = 'none';
@@ -923,10 +1175,64 @@ class NotifyUpwellLowFuel implements ShouldQueue
             // (board, EventBus subscribers, embeds) needs to see that.
             $data['days_remaining'] = round($actualDays, 2);
             $data['hours_remaining'] = round($actualDays * 24, 2);
-            $data['fuel_expires'] = Carbon::now()->addHours((int) round($actualDays * 24));
+
+            // Count from when these quantities were first seen, not from now.
+            // They only change when SeAT refreshes the corp's assets, so
+            // between refreshes the expiry holds still instead of creeping
+            // later by one poll each run and rewriting the board row.
+            $readAt = $this->metenoxReadingTime((int) $structure->structure_id, (int) $fuelBlocks, (int) $magmaticGas);
+            $data['fuel_expires'] = $readAt->copy()->addHours((int) round($actualDays * 24));
         }
 
         return $data;
+    }
+
+    /**
+     * Whether the structure's last fuel snapshot was taken after its
+     * fuel_expires and still found fuel blocks in the bay, which makes that
+     * expiry stale. Metadata still encoded twice is read through as well.
+     */
+    private function snapshotFoundFuelPastExpiry($structure): bool
+    {
+        $last = DB::table('structure_fuel_history')
+            ->where('structure_id', $structure->structure_id)
+            ->orderBy('created_at', 'desc')
+            ->first(['created_at', 'metadata']);
+
+        if (!$last || !Carbon::parse($last->created_at)->greaterThan(Carbon::parse($structure->fuel_expires))) {
+            return false;
+        }
+
+        $meta = json_decode((string) $last->metadata, true);
+        if (is_string($meta)) {
+            $meta = json_decode($meta, true);
+        }
+
+        return is_array($meta) && (int) ($meta['fuel_blocks'] ?? 0) > 0;
+    }
+
+    /**
+     * When this Metenox's current fuel and gas quantities were first seen.
+     * A changed quantity means SeAT has refreshed the assets, and the clock
+     * restarts from this poll.
+     */
+    private function metenoxReadingTime(int $structureId, int $fuelBlocks, int $magmaticGas): Carbon
+    {
+        $key = "structure-manager:metenox-reading:{$structureId}";
+        $seen = Cache::get($key);
+
+        if (is_array($seen)
+            && ($seen['fuel'] ?? null) === $fuelBlocks
+            && ($seen['gas'] ?? null) === $magmaticGas
+            && !empty($seen['at'])
+        ) {
+            return Carbon::parse($seen['at']);
+        }
+
+        $now = Carbon::now();
+        Cache::put($key, ['fuel' => $fuelBlocks, 'gas' => $magmaticGas, 'at' => $now->toIso8601String()], $now->copy()->addDays(2));
+
+        return $now;
     }
 
     /**
@@ -1038,9 +1344,7 @@ class NotifyUpwellLowFuel implements ShouldQueue
 
         if ($currentStatus === 'good' && $eventType === null) {
             // Recovered — soft-dismiss any existing row for this structure
-            Timer::where('source_reference', "fuel:{$structure->structure_id}")
-                ->whereNull('dismissed_at')
-                ->update(['dismissed_at' => Carbon::now()]);
+            Timer::dismissActive("fuel:{$structure->structure_id}");
             return;
         }
 
@@ -1084,7 +1388,7 @@ class NotifyUpwellLowFuel implements ShouldQueue
     /**
      * Build and send a Discord/Slack webhook notification.
      */
-    private function sendNotification($structure, array $fuelData, string $webhookUrl, string $currentStatus, bool $isFinalAlert, string $roleMention = ''): void
+    private function sendNotification($structure, array $fuelData, string $webhookUrl, string $currentStatus, bool $isFinalAlert, string $roleMention = '', string $categoryKey = 'upwell.fuel'): void
     {
         // SECURITY: revalidate URL before every POST
         if (!WebhookConfiguration::isValidWebhookUrl($webhookUrl)) {
@@ -1114,7 +1418,7 @@ class NotifyUpwellLowFuel implements ShouldQueue
         \StructureManager\Services\WebhookDeliveryService::sendByUrl(
             $webhookUrl,
             $payload,
-            'upwell.fuel',
+            $categoryKey,
             "{$alertType} fuel alert — {$structureLabel}"
         );
     }

@@ -11,6 +11,7 @@ use StructureManager\Models\NotificationCategory;
 use StructureManager\Models\StructureManagerSettings;
 use StructureManager\Models\WebhookConfiguration;
 use StructureManager\Services\DiscordRoleResolver;
+use StructureManager\Services\SensitiveTimerPolicy;
 
 /**
  * Controller for plugin settings management
@@ -82,6 +83,11 @@ class SettingsController extends Controller
                 'legacy' => true,
                 'description' => 'CCP legacy structures. May be removed by CCP in a future patch — kept isolated for clean removal.',
             ],
+            'plugin' => [
+                'label' => 'Plugin Health',
+                'legacy' => false,
+                'description' => 'The plugin reporting on itself: configuration it is still waiting on, and anything wrong that would otherwise only show on the Diagnostics page.',
+            ],
         ];
 
         return view('structure-manager::settings.index', compact(
@@ -143,6 +149,7 @@ class SettingsController extends Controller
                 'pos_fuel_notification_interval'      => 'nullable|integer|min:0|max:24',
                 'pos_strontium_notification_interval' => 'nullable|integer|min:0|max:12',
                 'upwell_fuel_notification_interval'   => 'nullable|integer|min:0|max:24',
+                'core_reminder_interval_minutes'      => 'nullable|integer|min:5|max:240',
             ]);
 
             // POS threshold ordering checks (only run when the form actually
@@ -215,6 +222,10 @@ class SettingsController extends Controller
                 'command_board_default_opsec_role_id',
                 'command_board_retention_days',
                 'command_board_autodismiss_elapsed_hours',
+                // Whether other plugins showing our timers must honour our
+                // permissions. Off by default: switching it on can take rows
+                // off an FC's board elsewhere, so it is the operator's call.
+                'command_board_ecosystem_permissions',
                 // Hide structures whose ESI data is older than this many
                 // days (corp removed its token). 0 = feature disabled.
                 'stale_structure_threshold_days',
@@ -229,6 +240,9 @@ class SettingsController extends Controller
                 // here — operators flip the manual-op category on/off in the
                 // Notifications UI.
                 'pre_timer_reminders_enabled',
+                // Minutes between reminders while a structure waits for its
+                // Quantum Core. Routing lives on the events.quantum_core category.
+                'core_reminder_interval_minutes',
                 // Attacker threat intel (opt-in zKillboard enrichment). When
                 // enabled, each under-attack alert fires a follow-up async job
                 // that queries zKB for the attacker's threat profile and posts
@@ -266,6 +280,7 @@ class SettingsController extends Controller
             $booleanToggleKeys = [
                 'pre_timer_reminders_enabled',
                 'attacker_threat_intel_enabled',
+                'command_board_ecosystem_permissions',
             ];
             foreach ($booleanToggleKeys as $boolKey) {
                 if (!$request->has($boolKey)) {
@@ -546,6 +561,41 @@ class SettingsController extends Controller
      * registerDefault() helper updates the existing row only when the
      * admin hasn't overridden via MC's pricing-preferences page.
      */
+    /**
+     * Save which board events this corporation treats as opsec-sensitive.
+     *
+     * Its own action rather than part of the settings form on purpose. The
+     * settings page is one form covering every section, so if these boxes
+     * were saved with it, an admin changing a POS threshold would silently
+     * adopt the recommended list and start hiding anchoring timers. Writing
+     * the row has to be a deliberate act, because the absence of the row is
+     * what means "nobody has decided yet".
+     */
+    public function saveSensitiveEvents(Request $request, SensitiveTimerPolicy $policy)
+    {
+        $back = route('structure-manager.settings') . '#board';
+
+        $types = $request->input('sensitive_event_types', []);
+        if (!is_array($types)) {
+            $types = [];
+        }
+
+        $policy->save($types);
+        StructureManagerSettings::clearCache();
+
+        $saved = $policy->types();
+        $message = $saved === []
+            ? 'Saved: no board event is treated as opsec-sensitive, so every event stays visible to anyone who can see the board.'
+            : sprintf(
+                'Saved: %d event %s now opsec-sensitive. Only holders of View Sensitive Timers, or of the role on an individual timer, will see %s on the Structure Board.',
+                count($saved),
+                count($saved) === 1 ? 'type is' : 'types are',
+                count($saved) === 1 ? 'it' : 'them'
+            );
+
+        return redirect($back)->with('success', $message);
+    }
+
     public function reRegisterPricing(Request $request)
     {
         // The page's section-switcher JS reads window.location.hash on load,

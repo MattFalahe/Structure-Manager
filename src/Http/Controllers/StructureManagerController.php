@@ -5,6 +5,7 @@ namespace StructureManager\Http\Controllers;
 use Illuminate\Routing\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use StructureManager\Helpers\FuelCalculator;
 use StructureManager\Models\StructureFuelHistory;
 use Carbon\Carbon;
 
@@ -381,14 +382,14 @@ class StructureManagerController extends Controller
                 $lastRecord->fuel_expires != $structure->fuel_expires ||
                 $lastRecord->created_at->diffInHours(now(), true) >= 24) {
 
-                $daysRemaining = Carbon::parse($structure->fuel_expires)->diffInDays(now(), true);
+                $daysRemaining = FuelCalculator::daysLeft($structure->fuel_expires);
 
                 $fuelUsed = null;
                 $dailyConsumption = null;
 
                 if ($lastRecord && $lastRecord->fuel_expires != $structure->fuel_expires) {
                     // Fuel was added
-                    $daysDiff = Carbon::parse($structure->fuel_expires)->diffInDays(Carbon::parse($lastRecord->fuel_expires), true);
+                    $daysDiff = Carbon::parse($lastRecord->fuel_expires)->diffInDays(Carbon::parse($structure->fuel_expires), false);
                     if ($daysDiff > 0) {
                         // Estimate blocks added (assuming 40 blocks per day for large structures)
                         $fuelUsed = $daysDiff * -40; // Negative means fuel was added
@@ -504,6 +505,8 @@ class StructureManagerController extends Controller
         // Help page meaningfully or break the render.
         $versionStatus = app(\StructureManager\Services\VersionChecker::class)->getStatus();
 
-        return view('structure-manager::help.index', compact('versionStatus'));
+        $ecosystem = \StructureManager\Services\Ecosystem\PluginStatus::forHelp();
+
+        return view('structure-manager::help.index', compact('versionStatus', 'ecosystem'));
     }
 }

@@ -4,7 +4,7 @@
 @section('page_header', trans('structure-manager::common.structure_manager'))
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=21">
 <style>
     /* === Upwell Structures listing — page-specific chrome ===
        Generic card / button / table / fuel-status / metenox-indicator /
@@ -407,7 +407,7 @@ $(document).ready(function() {
 
     function loadFuelHistory(structureId) {
         $.get('{{ url('structure-manager/fuel-history') }}/' + structureId, function(data) {
-            $('#fuelModal').modal('show');
+            $('#fuelModal').appendTo('body').modal('show');
 
             var labels = data.map(function(d) { return moment(d.created_at).format('MM-DD'); });
             var fuelData = data.map(function(d) { return d.days_remaining; });

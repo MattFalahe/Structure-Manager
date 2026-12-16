@@ -17,12 +17,14 @@ use StructureManager\Console\Commands\SimulateFastConsumption;
 use StructureManager\Console\Commands\NotifyUpwellFuelCommand;
 use StructureManager\Console\Commands\ProcessStructureNotificationsCommand;
 use StructureManager\Console\Commands\TrackStructurePresenceCommand;
+use StructureManager\Console\Commands\TrackStructureDeploymentsCommand;
 use StructureManager\Console\Commands\PublishTimerScheduleEventsCommand;
 use StructureManager\Console\Commands\PruneStructureBoardTimersCommand;
 use StructureManager\Console\Commands\CleanupTestDataCommand;
 use StructureManager\Console\Commands\CreateTestUpwellStructuresCommand;
 use StructureManager\Console\Commands\InjectTestNotificationCommand;
 use StructureManager\Console\Commands\BackfillBoardTimersCommand;
+use StructureManager\Console\Commands\PluginHealthCommand;
 use StructureManager\Database\Seeders\ScheduleSeeder;
 use StructureManager\Integrations\ManagerCoreIntegration;
 use StructureManager\Models\Timer;
@@ -77,6 +79,7 @@ class StructureManagerServiceProvider extends AbstractSeatPlugin
             NotifyUpwellFuelCommand::class,
             ProcessStructureNotificationsCommand::class,
             TrackStructurePresenceCommand::class,
+            TrackStructureDeploymentsCommand::class,
             PublishTimerScheduleEventsCommand::class,
             PruneStructureBoardTimersCommand::class,
             CreateTestUpwellStructuresCommand::class,
@@ -84,6 +87,7 @@ class StructureManagerServiceProvider extends AbstractSeatPlugin
             CleanupTestDataCommand::class,
             BackfillBoardTimersCommand::class,
             CleanupPhantomWithdrawalsCommand::class,
+            PluginHealthCommand::class,
         ];
 
         // Path 1: standard registration (runs during console Application bootstrap)
@@ -172,6 +176,23 @@ class StructureManagerServiceProvider extends AbstractSeatPlugin
                     '[Structure Manager] Compliance capability registration failed: ' . $e->getMessage()
                 );
             }
+
+            // Fuel costing for a planned structure (Mining Manager's Extraction
+            // Simulator). No-op when MC is absent.
+            try {
+                ManagerCoreIntegration::registerFuelCapability();
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning(
+                    '[Structure Manager] Fuel capability registration failed: ' . $e->getMessage()
+                );
+            }
+        }
+
+        // Tells Manager Core which build runs here, in every process, so it
+        // stays outside the cache guard above. Guarded on Ecosystem itself,
+        // which a Manager Core older than 1.2.1 lacks.
+        if (class_exists(\ManagerCore\Ecosystem::class)) {
+            \ManagerCore\Ecosystem::announce('structure-manager');
         }
 
         // Family B (cross-plugin timer.* events): observer fires

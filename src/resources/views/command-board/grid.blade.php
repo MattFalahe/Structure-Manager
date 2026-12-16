@@ -3,7 +3,7 @@
 @section('title', 'Structure Board — Calendar Grid')
 
 @push('head')
-<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=17">
+<link rel="stylesheet" href="{{ asset('vendor/structure-manager/css/structure-manager.css') }}?v=21">
 <style>
     /* === Structure Board Grid — page-specific chrome ===
        The 6×7 calendar grid layout, day-cell states (outside-month,
@@ -159,6 +159,8 @@
     @if(session('success'))
         <div class="alert alert-success">{{ session('success') }}</div>
     @endif
+
+    @include('structure-manager::command-board._sensitive_setup_notice')
 
     <div class="cb-grid-link-back">
         <a href="{{ route('structure-manager.command-board.index') }}" class="btn btn-sm btn-outline-secondary">

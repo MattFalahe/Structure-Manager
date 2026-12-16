@@ -304,11 +304,33 @@ class DiagnosticController extends Controller
         //                    writes both tables eagerly
         $hasMcTable = \Illuminate\Support\Facades\Schema::hasTable('manager_core_esi_notifications');
 
+        // Manager Core 1.1.0 and later record what became of each notification
+        // at each handler. One that was too old for this plugin's handler, or
+        // whose handler failed, is never marked dispatched, so without this
+        // it would read as pending for ever.
+        $hasDeliveries = $hasMcTable
+            && \Illuminate\Support\Facades\Schema::hasTable('manager_core_esi_notification_deliveries');
+
         $query = DB::table('character_notifications as cn')
             ->leftJoin('structure_manager_esi_notifications as sm', 'cn.notification_id', '=', 'sm.notification_id');
 
         if ($hasMcTable) {
             $query->leftJoin('manager_core_esi_notifications as mc', 'cn.notification_id', '=', 'mc.notification_id');
+        }
+
+        if ($hasDeliveries) {
+            // MIN puts failed ahead of handled, queued and too_old, so a
+            // failure is never hidden behind another handler's success.
+            $deliveries = DB::table('manager_core_esi_notification_deliveries')
+                ->where('plugin', 'structure-manager')
+                ->whereBetween('notification_id', [
+                    TestDataGenerator::NOTIFICATION_ID_MIN,
+                    TestDataGenerator::NOTIFICATION_ID_MAX,
+                ])
+                ->groupBy('notification_id')
+                ->select('notification_id', DB::raw('MIN(status) as status'), DB::raw('MAX(detail) as detail'), DB::raw('MAX(created_at) as recorded_at'));
+
+            $query->leftJoinSub($deliveries, 'd', 'cn.notification_id', '=', 'd.notification_id');
         }
 
         $select = [
@@ -322,6 +344,11 @@ class DiagnosticController extends Controller
             $select[] = 'mc.dispatched as mc_dispatched';
             $select[] = DB::raw('mc.dispatched_at as mc_dispatched_at');
         }
+        if ($hasDeliveries) {
+            $select[] = 'd.status as mc_delivery_status';
+            $select[] = 'd.detail as mc_delivery_detail';
+            $select[] = 'd.recorded_at as mc_delivery_at';
+        }
 
         $recent = $query
             ->whereBetween('cn.notification_id', [
@@ -333,23 +360,32 @@ class DiagnosticController extends Controller
             ->get($select)
             ->map(function ($r) use ($hasMcTable) {
                 // Status priority:
-                //   processed: either SM's table marks processed=1 OR MC's table marks dispatched=1
+                //   processed: SM's table marks processed=1, MC handed it to
+                //              SM's handler, or MC's table marks dispatched=1
+                //   failed / too_old: MC recorded that outcome for SM's handler
                 //   pending:   row exists in either table but flag is 0
                 //   queued:    no row in either table yet
                 $smDone = ($r->sm_processed ?? null) ? true : false;
                 $smRow  = property_exists($r, 'sm_processed') && $r->sm_processed !== null;
                 $mcDone = $hasMcTable ? (($r->mc_dispatched ?? null) ? true : false) : false;
                 $mcRow  = $hasMcTable && property_exists($r, 'mc_dispatched') && $r->mc_dispatched !== null;
+                $delivery = $r->mc_delivery_status ?? null;
+                $detail = null;
 
-                if ($smDone || $mcDone) {
+                if ($smDone || $mcDone || $delivery === 'handled' || $delivery === 'queued') {
                     $status = 'processed';
+                } elseif ($delivery === 'failed' || $delivery === 'too_old') {
+                    $status = $delivery;
+                    $detail = $r->mc_delivery_detail ?? null;
                 } elseif ($smRow || $mcRow) {
                     $status = 'pending';
                 } else {
                     $status = 'queued';
                 }
 
-                $processedAt = $r->sm_processed_at ?? ($hasMcTable ? ($r->mc_dispatched_at ?? null) : null);
+                $processedAt = $r->sm_processed_at
+                    ?? ($hasMcTable ? ($r->mc_dispatched_at ?? null) : null)
+                    ?? ($r->mc_delivery_at ?? null);
 
                 return [
                     'notification_id' => (string) $r->notification_id,
@@ -357,6 +393,7 @@ class DiagnosticController extends Controller
                     'timestamp'       => $r->timestamp,
                     'processed'       => $status,
                     'processed_at'    => $processedAt,
+                    'detail'          => $detail,
                 ];
             })
             ->toArray();
@@ -1173,6 +1210,13 @@ class DiagnosticController extends Controller
             'Stuck final-alert latches'   => $stuckLatches,
         ];
 
+        // Structures other plugins were told are critical and have not yet
+        // heard fuel_recovered. One that was unanchored or destroyed while
+        // low stays counted, since it never comes back to say so.
+        if (Schema::hasColumn('structure_notification_status', 'fuel_event_status')) {
+            $details['Fuel events awaiting recovery'] = StructureNotificationStatus::whereNotNull('fuel_event_status')->count();
+        }
+
         $status = 'ok';
         if ($critical > 0) {
             $status = 'warn';
@@ -1227,7 +1271,7 @@ class DiagnosticController extends Controller
             'message' => 'ESI detection is set to OFF. Shield/armor/hull/destroyed events will NOT fire. Fuel alerts (poll-based) still work.',
             'details' => [
                 'Detection mode' => 'off (manually disabled)',
-                'Effect'         => 'No CCP notifications processed; no structure.alert.* events published',
+                'Effect'         => 'No CCP notifications processed, so none of the structure.alert.* events that come from them. Events from polling still publish: fuel, hull reinforced, and destroyed after a structure goes missing.',
                 'How to fix'     => 'Settings > Structure Events > Detection Mode → switch to Auto or SeAT native',
             ],
         ];
@@ -2280,8 +2324,8 @@ class DiagnosticController extends Controller
                 'category'    => 'ESI integration',
                 'default'     => 1,
                 'type'        => 'boolean',
-                'description' => 'Whether SM should request MC fast-poll on its behalf when MC is installed.',
-                'respected_by'=> ['ManagerCoreIntegration::shouldFastPoll()'],
+                'description' => 'Legacy switch. Read only while esi_detection_mode is unset, where 0 means detection is off.',
+                'respected_by'=> ['ManagerCoreIntegration::detectionMode()'],
                 'respected'   => true,
                 'validate'    => function ($v) { return in_array((string) $v, ['0','1','true','false'], true) ? null : 'Must be 0 or 1'; },
             ],
@@ -2299,12 +2343,21 @@ class DiagnosticController extends Controller
                 'category'    => 'ESI integration',
                 'default'     => null,
                 'type'        => 'string',
-                'description' => 'auto | mc | seat. null means auto-detect (default).',
-                'respected_by'=> ['ManagerCoreIntegration'],
+                'description' => 'auto | seat_native | off. Unset falls back to esi_polling_enabled, which reads as auto unless it is 0.',
+                'respected_by'=> [
+                    'ManagerCoreIntegration::detectionMode()',
+                    'ManagerCoreIntegration::isFastPollEnabled()',
+                    'ManagerCoreIntegration::isNativeSweepEnabled()',
+                ],
                 'respected'   => true,
                 'validate'    => function ($v) {
                     if ($v === null || $v === '') return null;
-                    return in_array((string) $v, ['auto','mc','seat'], true) ? null : "Must be 'auto', 'mc', 'seat', or unset";
+                    $modes = [
+                        ManagerCoreIntegration::MODE_AUTO,
+                        ManagerCoreIntegration::MODE_SEAT_NATIVE,
+                        ManagerCoreIntegration::MODE_OFF,
+                    ];
+                    return in_array((string) $v, $modes, true) ? null : "Must be 'auto', 'seat_native', 'off', or unset";
                 },
             ],
             // ----- Reserves / hangars --------------------------------------
@@ -2802,16 +2855,17 @@ class DiagnosticController extends Controller
         //   - the top N worst offenders so a sustained issue on a specific
         //     structure stands out without flooding the page on large installs
         //
-        // Why this matters: the v2.0.2 race guards intentionally SKIP writing
-        // a snapshot when SeAT's corporation_assets table is mid-refresh,
-        // rather than write a wrong value. The trade-off is gaps in the
-        // history rather than poisoned rows — which is preferable for every
+        // Why this matters: the race guards intentionally SKIP writing a
+        // snapshot when a fuel bay is missing from corporation_assets after
+        // overlapping SeAT asset refreshes, rather than write it as empty.
+        // The trade-off is gaps in the history rather than poisoned rows — which is preferable for every
         // downstream consumer (consumption chart, event classifier, refuel
         // detection all normalise by hours_elapsed) but worth surfacing here
         // so operators can spot if the underlying SeAT problem is rare
         // (1-3 misses/24h = noise) or sustained (12+/24h = SeAT-side
-        // investigation needed). Excessive misses also predict that real
-        // critical notifications will be 10 min delayed at most.
+        // investigation needed). A real empty bay on a Metenox is held back
+        // the same way, until SeAT's next structure refresh moves
+        // fuel_expires.
         //
         // Cap the per-structure list at 10 rows so a misconfigured install
         // doesn't render a 200-row group; the summary still reports the
@@ -2873,7 +2927,7 @@ class DiagnosticController extends Controller
                 $summaryMessage = $totalMissed === 0
                     ? sprintf('%d Upwell structure(s) all have full 24/24 coverage in the past 24h.', $totalStructures)
                     : sprintf(
-                        '%d of %d structures missed at least one snapshot in the last 24h (%d total misses). Expected: 24 per structure (hourly track-fuel cron). Frequent misses can indicate SeAT corp-assets refresh races (see NotifyUpwellLowFuel and TrackFuelConsumption race-guard warnings in laravel.log), cron queue lag, or sustained ESI scope issues.',
+                        '%d of %d structures missed at least one snapshot in the last 24h (%d total misses). Expected: 24 per structure (hourly track-fuel cron). Frequent misses can mean SeAT refreshes the corporation from several Director tokens and the refreshes overlap, leaving fuel bays missing from corporation_assets for a while (TrackFuelConsumption logs each skipped reading as a warning, so it only reaches laravel.log when LOG_LEVEL is warning or lower). Cron queue lag and sustained ESI scope issues cause misses too.',
                         $totalFlagged,
                         $totalStructures,
                         $totalMissed
@@ -3037,7 +3091,7 @@ class DiagnosticController extends Controller
         if (!empty($coverageChecks)) {
             $groups[] = [
                 'title' => 'Tracking coverage (last 24h)',
-                'description' => 'Upwell structures are counted against an hourly snapshot, which is written whether or not anything changed, so 24 a day is the target. POS towers are measured differently: readings are written on change plus a daily heartbeat, so the row count follows how often the fuel moved and the useful question is how stale the newest row is. Gaps on either side come from worker queue lag, sustained ESI scope problems, or the guards that deliberately skip a reading rather than record a value taken while SeAT was mid-refresh of corporation_assets. Occasional gaps are the tolerance working; sustained or clustered ones are worth chasing upstream.',
+                'description' => 'Upwell structures are counted against an hourly snapshot, which is written whether or not anything changed, so 24 a day is the target. POS towers are measured differently: readings are written on change plus a daily heartbeat, so the row count follows how often the fuel moved and the useful question is how stale the newest row is. Gaps on either side come from worker queue lag, sustained ESI scope problems, or the guards that deliberately skip a reading when a fuel bay is missing from corporation_assets, which happens when SeAT refreshes a corporation from several Director tokens and the refreshes overlap. Occasional gaps are the tolerance working; sustained or clustered ones are worth chasing upstream.',
                 'items' => $coverageChecks,
             ];
         }
@@ -3647,7 +3701,7 @@ class DiagnosticController extends Controller
             // structure_notification_status real columns:
             // last_fuel_notification_at, last_fuel_notification_status,
             // fuel_final_alert_sent, last_gas_notification_at,
-            // last_gas_notification_status (Metenox).
+            // last_gas_notification_status (Metenox), fuel_event_status.
             $fuelEventsEnabled = (bool) StructureManagerSettings::get('notify_structure_fuel_events', 1);
             $cadenceHours = (int) StructureManagerSettings::get('upwell_fuel_notification_interval', 0);
             $lastFire = null;
@@ -3662,13 +3716,19 @@ class DiagnosticController extends Controller
             $gateMessage = $fuelEventsEnabled
                 ? 'Fuel-event category is enabled. Cadence: ' . ($cadenceHours === 0 ? 'status-change-only.' : "{$cadenceHours}h between repeats.")
                 : 'Fuel-event category DISABLED in settings. No alerts will fire even if fuel goes critical.';
-            if ($lastFire) {
-                $gateMessage .= ' Last fuel-fire: ' . ($lastFire->last_fuel_notification_at ?? '?')
+            // A row can exist without any alert: one is also kept for a
+            // structure whose fuel events went out with nothing bound for it.
+            if ($lastFire && !empty($lastFire->last_fuel_notification_at)) {
+                $gateMessage .= ' Last fuel-fire: ' . $lastFire->last_fuel_notification_at
                     . ' (level: ' . ($lastFire->last_fuel_notification_status ?? '?') . ').';
-                if (!empty($lastFire->last_gas_notification_at)) {
-                    $gateMessage .= ' Last gas-fire: ' . $lastFire->last_gas_notification_at
-                        . ' (level: ' . ($lastFire->last_gas_notification_status ?? '?') . ').';
-                }
+            }
+            if ($lastFire && !empty($lastFire->last_gas_notification_at)) {
+                $gateMessage .= ' Last gas-fire: ' . $lastFire->last_gas_notification_at
+                    . ' (level: ' . ($lastFire->last_gas_notification_status ?? '?') . ').';
+            }
+            if ($lastFire && !empty($lastFire->fuel_event_status)) {
+                $gateMessage .= ' Other plugins were told it went critical and hear fuel_recovered when it is back to good'
+                    . ' (fuel_event_status: ' . $lastFire->fuel_event_status . ').';
             }
             $steps[] = [
                 'title'   => '6. Notification gate',

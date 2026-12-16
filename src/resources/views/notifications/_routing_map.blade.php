@@ -4,7 +4,9 @@
     Rendered as its own Settings tab (#routing-map-section). For every
     notification category it shows each bound webhook and the Discord role
     that will actually be mentioned, resolved through the same three-tier
-    precedence WebhookDispatcher::resolveBindings() applies at delivery time.
+    precedence WebhookDispatcher::resolveBindings() applies at delivery time,
+    plus the category's own rule for when it pings at all
+    (NotificationCategory::mention_rule).
 
     Required variables (from SettingsController::index, inherited via the
     settings view scope):
@@ -126,7 +128,7 @@
     // Build the routing snapshot. For each category we resolve every bound
     // webhook to the role that would actually be mentioned, using the same
     // three-tier precedence WebhookDispatcher::resolveBindings() applies.
-    $routingNamespaces = ['upwell', 'events', 'pos'];
+    $routingNamespaces = ['upwell', 'events', 'pos', 'plugin'];
     $routeStatTotal    = 0;
     $routeStatEnabled  = 0;
     $routeStatRouted   = 0;   // enabled + at least one live destination
@@ -168,6 +170,8 @@
                     'webhook' => $rwh,
                     'binding' => $rb,
                     'via'     => $rvia,
+                    // "none" wins its tier like a role does and mentions no one.
+                    'silenced' => \StructureManager\Services\WebhookDispatcher::isNoMention($reff),
                     'role'    => \StructureManager\Services\DiscordRoleResolver::describeRoleMention($reff, $smRoleLookup ?? []),
                     // Live = the alert actually reaches this channel: the
                     // category, the binding and the webhook must all be on,
@@ -176,14 +180,17 @@
                 ];
             }
             $rliveDests = collect($rdests)->where('live', true)->count();
+            // A category with a fallback hands its alerts on while nothing
+            // live is bound to it, so it is not firing nowhere.
+            $rfallback = $rliveDests === 0 ? $rcat->falls_back_to : null;
             if ($rcat->enabled) {
                 if ($rliveDests > 0) {
                     $routeStatRouted++;
-                } else {
+                } elseif ($rfallback === null) {
                     $routeStatSilent++;
                 }
             }
-            $rnsRows[] = ['cat' => $rcat, 'dests' => $rdests, 'mcBlocked' => $catMcBlocked];
+            $rnsRows[] = ['cat' => $rcat, 'dests' => $rdests, 'mcBlocked' => $catMcBlocked, 'fallback' => $rfallback];
         }
         if (!empty($rnsRows)) {
             $routingData[$rns] = $rnsRows;
@@ -211,6 +218,7 @@
             <div class="routing-ns-label">
                 @if($rns === 'upwell') <i class="fas fa-building"></i>
                 @elseif($rns === 'events') <i class="fas fa-bolt"></i>
+                @elseif($rns === 'plugin') <i class="fas fa-heart-pulse"></i>
                 @else <i class="fas fa-broadcast-tower"></i>
                 @endif
                 {{ $namespaces[$rns]['label'] }}
@@ -239,7 +247,9 @@
                                     <div class="routing-cat-key">{{ $rcat->namespace }}.{{ $rcat->category_key }}</div>
                                 </td>
                                 <td colspan="3">
-                                    @if(!$rcat->enabled)
+                                    @if($rrow['fallback'])
+                                        <span class="routing-none">{{ $rcat->enabled ? 'Not bound' : 'Category disabled' }}, so these alerts go to <code>{{ $rrow['fallback'] }}</code> instead.</span>
+                                    @elseif(!$rcat->enabled)
                                         <span class="routing-none">Category disabled (no delivery).</span>
                                     @elseif($rcatMcBlocked)
                                         <span class="routing-unrouted">
@@ -270,6 +280,9 @@
                                             @elseif($rcatMcBlocked)
                                                 <div class="routing-status"><span class="off">Dormant: needs Manager Core (not installed)</span></div>
                                             @endif
+                                            @if($rrow['fallback'])
+                                                <div class="routing-status">Nothing live here, so alerts go to <code>{{ $rrow['fallback'] }}</code></div>
+                                            @endif
                                         </td>
                                     @endif
                                     <td class="routing-dest">
@@ -289,6 +302,12 @@
                                             <span class="routing-via via-category" title="L2 Category default role mention">L2 category</span>
                                         @elseif($rd['via'] === 'webhook')
                                             <span class="routing-via via-webhook" title="L3 Webhook legacy role (set in Webhook Configuration)">L3 webhook</span>
+                                        @endif
+                                        {{-- A resolved role is only half the answer: some
+                                             categories ping it on critical alerts only, and
+                                             lifecycle never does. --}}
+                                        @if($rd['via'] !== 'none' && !$rd['silenced'] && $rcat->mention_rule)
+                                            <div class="routing-status">{{ $rcat->mention_rule }}</div>
                                         @endif
                                     </td>
                                 </tr>

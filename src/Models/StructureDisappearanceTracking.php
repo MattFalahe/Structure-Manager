@@ -9,12 +9,13 @@ use Illuminate\Database\Eloquent\Model;
  * the disappearance-classifier can fire (or correctly NOT fire) the
  * structure.alert.destroyed event when a row vanishes.
  *
- * See migration `2025_10_01_000024_*` and the design memo
- * `project_structure_manager_destruction_detection.md`.
+ * See migration `2025_10_01_000024_*`.
  *
  * Status state machine:
  *   watching
- *     ├── (3+ misses, last_known_state was vulnerable/reinforce)
+ *     ├── (3+ misses, an OwnershipTransferred board row for it)
+ *     │     → likely_transferred (do NOT publish)
+ *     ├── (3+ misses, last_known_state was armor/hull vulnerable/reinforce)
  *     │     → destroyed (publish structure.alert.destroyed)
  *     ├── (3+ misses, last_known_state was healthy)
  *     │     → likely_transferred (do NOT publish — owner changed)
@@ -57,9 +58,11 @@ class StructureDisappearanceTracking extends Model
      * Combat-active states. If the structure was in one of these on its last
      * sighting and then vanished, the disappearance is treated as a destruction
      * (combat was actively in progress, no clean way to lose the row otherwise).
+     *
+     * shield_vulnerable is not here: it is the state of every healthy online
+     * structure, so a transfer out looked like a kill.
      */
     public const COMBAT_ACTIVE_STATES = [
-        'shield_vulnerable',
         'armor_vulnerable',
         'hull_vulnerable',
         'shield_reinforce',
@@ -79,6 +82,12 @@ class StructureDisappearanceTracking extends Model
      * many hours of its last sighting, treat as ESI glitch, NOT actual gap.
      */
     public const REAPPEARANCE_GRACE_HOURS = 24;
+
+    /**
+     * How far before the last sighting an OwnershipTransferred board row still
+     * counts. SeAT's structure list can lag the notification by hours.
+     */
+    public const TRANSFER_LOOKBACK_DAYS = 3;
 
     public function scopeWatching($query)
     {
